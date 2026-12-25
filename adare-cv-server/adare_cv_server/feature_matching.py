@@ -73,14 +73,15 @@ class SIFTMatcher:
 
             # Calculate center using homography
             try:
-                center = HomographyCalculator.calculate_center_from_homography(
+                found = HomographyCalculator.locate_icon(
                     src_pts, dst_pts, icon_gray.shape, screenshot_shape=screenshot_shape
                 )
-                if center is None:
+                if found is None:
                     log.info("SIFT homography center rejected (out of bounds), no match")
                 else:
-                    log.info(f"SIFT match found at center: {center}")
-                    return FeatureMatchingResult([center], [float(len(good_matches))], "sift")
+                    center, scale = found
+                    log.info(f"SIFT match found at center: {center}, scale {scale:.2f}x")
+                    return FeatureMatchingResult([center], [float(len(good_matches))], "sift", scales=[scale])
             except HomographyCalculationError as e:
                 log.warning(f"{e}")
         else:
@@ -154,12 +155,17 @@ class ORBMatcher:
         dst_pts = np.array([kp2[m.trainIdx].pt for m in good_matches])
 
         # Find multiple instances using clustering
-        locations, similarities = ORBMatcher._find_multiple_instances(
+        found = ORBMatcher._find_multiple_instances(
             src_pts, dst_pts, good_matches, icon_gray.shape, min_matches, max_matches, screenshot_shape
         )
 
-        log.info(f"ORB found {len(locations)} valid matches")
-        return FeatureMatchingResult(locations, similarities, "orb")
+        log.info(f"ORB found {len(found)} valid matches")
+        return FeatureMatchingResult(
+            [center for center, _, _ in found],
+            [similarity for _, similarity, _ in found],
+            "orb",
+            scales=[scale for _, _, scale in found],
+        )
 
     @staticmethod
     def _create_orb_detector(icon_img: np.ndarray) -> cv2.ORB:
@@ -209,8 +215,8 @@ class ORBMatcher:
         min_matches: int,
         max_matches: int,
         screenshot_shape: tuple[int, int],
-    ) -> tuple[list[tuple[int, int]], list[float]]:
-        """Find multiple icon instances using clustering."""
+    ) -> list[tuple[tuple[int, int], float, float]]:
+        """Find multiple icon instances using clustering: (center, similarity, scale), best first."""
         try:
             # Determine clustering strategy
             if len(dst_pts) <= CVConstants.SMALL_CLUSTER_SIZE:
@@ -227,7 +233,6 @@ class ORBMatcher:
             log.info(f"Found {len(unique_labels)} potential clusters")
 
             valid_matches = []
-            valid_similarities = []
 
             for label in unique_labels:
                 cluster_mask = labels == label
@@ -235,29 +240,22 @@ class ORBMatcher:
                 cluster_dst = dst_pts[cluster_mask]
                 cluster_matches = [good_matches[i] for i, mask in enumerate(cluster_mask) if mask]
 
-                center, similarity = ORBMatcher._process_cluster(
+                match = ORBMatcher._process_cluster(
                     cluster_src, cluster_dst, cluster_matches, icon_shape, screenshot_shape
                 )
 
-                if center is not None:
-                    valid_matches.append(center)
-                    valid_similarities.append(similarity)
+                if match is not None:
+                    valid_matches.append(match)
 
             # Sort by similarity and limit results
-            if valid_matches:
-                combined = list(zip(valid_matches, valid_similarities))
-                combined.sort(key=lambda x: x[1], reverse=True)
-                combined = combined[:max_matches]
-                return [loc for loc, _ in combined], [sim for _, sim in combined]
-
-            return [], []
+            return sorted(valid_matches, key=lambda match: match[1], reverse=True)[:max_matches]
 
         except (ValueError, AttributeError, IndexError) as e:
             log.error(f"ORB clustering failed: {e}")
-            return [], []
+            return []
         except Exception as e:
             log.error(f"Unexpected ORB clustering error: {e}", exc_info=True)
-            return [], []
+            return []
 
     @staticmethod
     def _process_cluster(
@@ -266,11 +264,11 @@ class ORBMatcher:
         cluster_matches: list,
         icon_shape: tuple[int, int],
         screenshot_shape: tuple[int, int],
-    ) -> tuple[tuple[int, int] | None, float]:
-        """Process a single cluster to find icon center and similarity."""
+    ) -> tuple[tuple[int, int], float, float] | None:
+        """Process a single cluster to find icon center, similarity and scale."""
         if len(cluster_src) >= CVConstants.MIN_HOMOGRAPHY_POINTS:
             # Use homography for larger clusters
-            center = HomographyCalculator.calculate_center_from_homography(
+            found = HomographyCalculator.locate_icon(
                 cluster_src.reshape(-1, 1, 2),
                 cluster_dst.reshape(-1, 1, 2),
                 icon_shape,
@@ -278,13 +276,14 @@ class ORBMatcher:
                 screenshot_shape,
             )
 
-            if center is not None:
+            if found is not None:
+                center, scale = found
                 avg_distance = float(np.mean([m.distance for m in cluster_matches]))
                 similarity = max(0.0, 1.0 - (avg_distance / CVConstants.ORB_MAX_DISTANCE_NORMALIZE))
                 log.info(
                     f"ORB cluster match at {center} with {len(cluster_src)} features, similarity: {similarity:.3f}"
                 )
-                return center, similarity
+                return center, similarity, scale
 
         elif len(cluster_src) >= 2:
             # Use centroid for small clusters
@@ -294,14 +293,40 @@ class ORBMatcher:
             screenshot_h, screenshot_w = screenshot_shape
             if not (0 <= center[0] < screenshot_w and 0 <= center[1] < screenshot_h):
                 log.warning(f"Rejecting centroid at {center} - outside bounds (0-{screenshot_w}, 0-{screenshot_h})")
-                return None, 0.0
+                return None
 
             avg_distance = float(np.mean([m.distance for m in cluster_matches]))
             similarity = max(0.0, 1.0 - (avg_distance / CVConstants.ORB_MAX_DISTANCE_NORMALIZE))
             log.info(f"ORB centroid match at {center} with {len(cluster_src)} features, similarity: {similarity:.3f}")
-            return center, similarity
+            return center, similarity, 1.0
 
-        return None, 0.0
+        return None
+
+
+def _similarity_map(screenshot: np.ndarray, icon: np.ndarray, mask: np.ndarray | None) -> np.ndarray:
+    """Similarity of *icon* at every position of *screenshot*, comparing only the pixels where *mask* is not 0."""
+    if mask is None and (icon == icon[0, 0]).all():
+        # OpenCV calls a single-colored icon a perfect match everywhere (millions of matches);
+        # with a mask, the matchers skip such icons themselves
+        return np.full((1, 1), -np.inf, np.float32)
+    result = cv2.matchTemplate(screenshot, icon, cv2.TM_CCOEFF_NORMED, mask=mask)
+    if mask is not None:
+        # Masked matching gives inf/nan where the screen is uniform. Nearly every screenshot has
+        # such places; they are no match and say nothing about the rest of the screen.
+        invalid = ~np.isfinite(result)
+        if invalid.any():
+            log.info(f"{np.count_nonzero(invalid)}/{result.size} positions on uniform background ignored")
+            result[invalid] = -np.inf
+    return result
+
+
+def _resize_masked(icon_gray: np.ndarray, mask: np.ndarray, size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """Icon and binary mask at *size*. The color stored in transparent pixels does not mix into the opaque ones."""
+    opaque = (mask > 0).astype(np.float32)
+    share = cv2.resize(opaque, size, interpolation=cv2.INTER_LINEAR)
+    colors = cv2.resize(icon_gray * opaque, size, interpolation=cv2.INTER_LINEAR)
+    resized_icon = np.rint(colors / np.maximum(share, 1e-6)).clip(0, 255).astype(np.uint8)
+    return resized_icon, np.where(share >= 0.5, np.uint8(255), np.uint8(0))
 
 
 class TemplateMatcher:
@@ -364,18 +389,8 @@ class TemplateMatcher:
                     )
                     return FeatureMatchingResult([], [], "template")
 
-        # Template matching with optional mask
-        result = cv2.matchTemplate(screenshot_img, icon_img, cv2.TM_CCOEFF_NORMED, mask=icon_mask)
-
         # Find best match only (highest similarity)
-        min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
-
-        # Validate results for inf/nan (edge case with masked matching)
-        if np.isinf(max_val) or np.isnan(max_val):
-            log.warning(
-                "Template matching failed - invalid similarity (inf/nan detected, likely edge case with masked region)"
-            )
-            return FeatureMatchingResult([], [], "template")
+        _, max_val, _, max_loc = cv2.minMaxLoc(_similarity_map(screenshot_img, icon_img, icon_mask))
 
         log.info(f"Template matching best similarity: {max_val:.3f} at {max_loc}")
 
@@ -510,6 +525,10 @@ class CannyEdgeMatcher:
             while current_scale <= max_scale:
                 scales.append(current_scale)
                 current_scale += scale_step_coarse
+
+            # Adding up the steps gives 0.7999... and 0.9999..., for which the icon would be cut
+            # one pixel too small; the latter is 1.0, which is in the list anyway
+            scales = sorted({round(scale, 2) for scale in scales})
 
             log.info(
                 f"Canny edge multi-scale matching - testing {len(scales)} scales "
@@ -661,23 +680,15 @@ class MultiScaleTemplateMatcher:
             size = scaled_size(icon_gray.shape, scale, screenshot_gray.shape, 0 if scale == 1.0 else min_icon_size)
             if size is None:
                 return None
-            resized_icon = cv2.resize(icon_gray, size, interpolation=cv2.INTER_LINEAR)
             resized_mask = None
-            if icon_mask is not None:
-                resized_mask = MultiScaleTemplateMatcher._scale_mask(icon_mask, resized_icon, scale)
-                if resized_mask is None:
+            if icon_mask is None:
+                resized_icon = cv2.resize(icon_gray, size, interpolation=cv2.INTER_LINEAR)
+            else:
+                resized_icon, resized_mask = _resize_masked(icon_gray, icon_mask, size)
+                if not MultiScaleTemplateMatcher._is_usable(resized_icon, resized_mask, scale):
                     return None
 
-            result = cv2.matchTemplate(screenshot_gray, resized_icon, cv2.TM_CCOEFF_NORMED, mask=resized_mask)
-
-            # inf/nan occurs where a screenshot patch is uniform: ignore these positions
-            invalid = ~np.isfinite(result)
-            if invalid.any():
-                log.info(
-                    f"Scale {scale:.2f}x ({size[0]}x{size[1]} pix.): "
-                    f"{np.count_nonzero(invalid)}/{result.size} invalid positions ignored"
-                )
-                result[invalid] = -np.inf
+            result = _similarity_map(screenshot_gray, resized_icon, resized_mask)
             return ScalePeaks.of(result, fallback_threshold, scale, size)
 
         matches, _ = search_scales(match_scale, all_scales, "Multi-scale template")
@@ -696,13 +707,9 @@ class MultiScaleTemplateMatcher:
         )
 
     @staticmethod
-    def _scale_mask(icon_mask: np.ndarray, resized_icon: np.ndarray, scale: float) -> np.ndarray | None:
-        """The icon mask at the size of *resized_icon*, or None if too little of the icon is left to match."""
+    def _is_usable(resized_icon: np.ndarray, mask: np.ndarray, scale: float) -> bool:
+        """Whether enough of the icon is left to match at this scale."""
         height, width = resized_icon.shape
-        # INTER_NEAREST and the threshold keep the mask binary: 255 (opaque) or 0 (transparent)
-        mask = cv2.resize(icon_mask, (width, height), interpolation=cv2.INTER_NEAREST)
-        _, mask = cv2.threshold(mask, 128, 255, cv2.THRESH_BINARY)
-
         opaque_count = int(np.count_nonzero(mask))
         total_pixels = width * height
         min_opaque_pixels = max(
@@ -712,7 +719,7 @@ class MultiScaleTemplateMatcher:
         skipped = f"Skipping scale {scale:.2f}x ({width}x{height} pix.)"
         if opaque_count < min_opaque_pixels:
             log.info(f"{skipped} - mask too sparse ({opaque_count}/{total_pixels} opaque, need {min_opaque_pixels})")
-            return None
+            return False
 
         # A flat region matches everywhere
         std_dev = np.sqrt(np.var(resized_icon[mask > 0].astype(np.float32)))
@@ -721,9 +728,9 @@ class MultiScaleTemplateMatcher:
                 f"{skipped} - masked region too uniform "
                 f"(std_dev: {std_dev:.1f} < {CVConstants.MULTISCALE_TEMPLATE_MIN_STD_DEV})"
             )
-            return None
+            return False
 
         if opaque_count / total_pixels < CVConstants.MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_RATIO_DEGENERATE:
             log.info(f"{skipped} - mask nearly empty ({opaque_count / total_pixels * 100:.1f}% opaque)")
-            return None
-        return mask
+            return False
+        return True

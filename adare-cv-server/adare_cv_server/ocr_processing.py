@@ -334,7 +334,8 @@ class FuzzyMatcher:
     ) -> bool:
         """Combined regex + fuzzy matching.
 
-        First finds all regex pattern matches, then fuzzy matches against similarity threshold.
+        The text matched by the regex must make up most of the detected text. Groups only
+        structure the pattern: the whole match is compared, not what the groups captured.
 
         Args:
             pattern: Regex pattern string
@@ -351,18 +352,13 @@ class FuzzyMatcher:
         if compiled is None:
             return False
 
-        # Find all regex matches
-        matches = compiled.findall(text_detected)
-        if not matches:
-            return False
-
-        # Check if any match meets fuzzy similarity threshold
-        for match in matches:
-            ratio = FuzzyMatcher.similarity_ratio(match, text_detected, case_sensitive)
-            if ratio >= min_similarity:
-                return True
-
-        return False
+        # Search takes the first alternative that fits ("Save" of "Save|Save as"), even if a later one fits better
+        if compiled.fullmatch(text_detected):
+            return True
+        return any(
+            FuzzyMatcher.similarity_ratio(match.group(0), text_detected, case_sensitive) >= min_similarity
+            for match in compiled.finditer(text_detected)
+        )
 
 
 class TextDetector:
@@ -412,8 +408,10 @@ class TextDetector:
             filename = f"{prefix}_{timestamp}.png"
             filepath = cls._debug_output_dir / filename
 
-            cv2.imwrite(str(filepath), img)
-            log.info(f"Saved OCR debug image to {filepath}")
+            if cv2.imwrite(str(filepath), img):
+                log.info(f"Saved OCR debug image to {filepath}")
+            else:
+                log.warning(f"Could not write the OCR debug image {filepath}")
 
         except Exception as e:
             log.warning(f"Failed to save OCR debug image: {e}")
@@ -631,7 +629,8 @@ class TextDetector:
 
             # Save debug output with matching timestamps
             timestamp = datetime.now().strftime("%H%M%S_%f")
-            prefix = f"find_text_{text}"
+            # The text can hold anything ("/", a whole regex): keep what a file name can take
+            prefix = "find_text_" + re.sub(r'[^\w.-]+', '_', text)[:60]
             TextDetector._save_debug_image(screenshot_bytes, result, prefix, timestamp)
             TextDetector._save_debug_csv(result, prefix, timestamp)
 

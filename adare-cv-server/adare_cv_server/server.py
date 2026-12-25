@@ -123,90 +123,37 @@ def _aggregate_matches(
     sizes = [m.size if m.size != (0, 0) else _estimate_match_size(m.scale, icon_size) for m in all_matches]
 
     # Apply global NMS to remove cross-method duplicates
-    filtered_locations, filtered_similarities = non_maximum_suppression(
-        locations, weighted_sims, sizes, overlap_threshold=CVConstants.NMS_OVERLAP_THRESHOLD
-    )
+    kept = non_maximum_suppression(locations, weighted_sims, sizes, overlap_threshold=CVConstants.NMS_OVERLAP_THRESHOLD)
+    log.info(f"After global NMS: {len(kept)} matches (suppressed {len(all_matches) - len(kept)} duplicates)")
 
-    if not filtered_locations:
-        log.info("All matches suppressed by global NMS")
-        return {
-            'locations': [],
-            'similarities': [],
-            'methods': [],
-            'contributing_methods': [],
-            'method_used': 'all_suppressed',
-        }
-
-    log.info(
-        f"After global NMS: {len(filtered_locations)} unique locations "
-        f"(suppressed {len(all_matches) - len(filtered_locations)} duplicates)"
-    )
-
-    # Build lookup: location → all matches at that location
-    location_to_matches = {}
+    methods_at = {}
     for match in all_matches:
-        # Check if this match's location survived NMS
-        if match.location in filtered_locations:
-            if match.location not in location_to_matches:
-                location_to_matches[match.location] = []
-            location_to_matches[match.location].append(match)
+        methods_at.setdefault(match.location, set()).add(match.method)
 
-    # Build final results
-    final_locations = []
-    final_similarities = []
-    final_methods = []
-    final_contributing_methods = []
-    final_sizes = []
+    # Best first. Boxes of different sizes around one center all pass the NMS, but they are
+    # the same click point: only the best one is reported, with its own box.
+    best_at = {}
+    for i in sorted(kept, key=lambda i: weighted_sims[i], reverse=True):
+        best_at.setdefault(locations[i], i)
 
-    for loc in filtered_locations:
-        matches_at_loc = location_to_matches.get(loc, [])
-
-        if not matches_at_loc:
-            continue
-
-        # Sort by weighted similarity (highest first)
-        matches_at_loc.sort(key=lambda m: m.weighted_similarity, reverse=True)
-
-        # Primary match = highest weighted similarity
-        primary = matches_at_loc[0]
-
-        # Contributing methods = all unique methods at this location
-        contributing = sorted({m.method for m in matches_at_loc})
-
-        final_locations.append(loc)
-        final_similarities.append(primary.weighted_similarity)
-        final_methods.append(primary.method)
-        final_contributing_methods.append(contributing)
-        primary_size = primary.size if primary.size != (0, 0) else _estimate_match_size(primary.scale, icon_size)
-        final_sizes.append([int(primary_size[0]), int(primary_size[1])])
-
-    # Sort by similarity (descending)
-    sorted_results = sorted(
-        zip(final_locations, final_similarities, final_methods, final_contributing_methods, final_sizes),
-        key=lambda x: x[1],
-        reverse=True,
-    )
+    sorted_results = [
+        (
+            location,
+            weighted_sims[i],
+            all_matches[i].method,
+            sorted(methods_at[location]),
+            [int(sizes[i][0]), int(sizes[i][1])],
+        )
+        for location, i in best_at.items()
+    ]
 
     # Limit to max_results
     if max_results and len(sorted_results) > max_results:
         sorted_results = sorted_results[:max_results]
 
-    # Unpack
-    if sorted_results:
-        final_locations, final_similarities, final_methods, final_contributing_methods, final_sizes = zip(
-            *sorted_results
-        )
-        final_sizes = list(final_sizes)
-        final_locations = list(final_locations)
-        final_similarities = list(final_similarities)
-        final_methods = list(final_methods)
-        final_contributing_methods = list(final_contributing_methods)
-    else:
-        final_locations = []
-        final_similarities = []
-        final_methods = []
-        final_contributing_methods = []
-        final_sizes = []
+    final_locations, final_similarities, final_methods, final_contributing_methods, final_sizes = map(
+        list, zip(*sorted_results, strict=True)
+    )
 
     # Determine method_used
     unique_methods = set(final_methods)

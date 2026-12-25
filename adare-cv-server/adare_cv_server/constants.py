@@ -47,6 +47,10 @@ class CVConstants:
     SMALL_CLUSTER_SIZE = 6
     MIN_HOMOGRAPHY_POINTS = 4
 
+    # Box size of a key-point match (ORB, SIFT)
+    HOMOGRAPHY_MAX_DISTORTION = 1.25  # Longest side over shortest, relative to the icon; above it is no box
+    HOMOGRAPHY_SCALE_TOLERANCE = 0.1  # Key points are not more precise than this: closer to 1.0 is 1.0
+
     # Multi-Scale Template Matching (Stage 1: Precision Gate)
     MULTISCALE_TEMPLATE_THRESHOLD = 0.9  # High precision threshold for exact matches
     MULTISCALE_TEMPLATE_FALLBACK_THRESHOLD = 0.8  # Skip ORB/SIFT if match >= 0.8
@@ -54,6 +58,8 @@ class CVConstants:
     MULTISCALE_TEMPLATE_SCALE_STEP_FINE = 0.05  # Steps below 1.0x: 0.1, 0.2, ..., 0.9
     MULTISCALE_TEMPLATE_SCALE_STEP_COARSE = 0.5  # Steps above 1.0x: 1.5, 2.0, ..., 10.0
     MULTISCALE_TEMPLATE_MIN_ICON_SIZE = 10  # Minimum 10x10 pixels (prevents misdetections)
+
+    OPAQUE_ALPHA = 0.98  # Alpha (0-1) from which a pixel of a transparent icon counts as opaque
 
     # Mask Validation (prevents inf/nan from small/uniform masked regions)
     MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_PIXELS_ABSOLUTE = 25  # Hard minimum (relaxed from 50)
@@ -77,6 +83,10 @@ class CVConstants:
     CANNY_EDGE_SCALE_STEP_FINE = 0.1  # Steps below 1.0x: 0.1, 0.2, ..., 0.9
     CANNY_EDGE_SCALE_STEP_COARSE = 0.5  # Steps above 1.0x: 1.5, 2.0, ..., 10.0
     CANNY_EDGE_MIN_ICON_SIZE = 14  # Minimum 15x15 pixels (edges need more pixels than intensity matching)
+
+    # End of a multi-scale search (Stage 0 and 1)
+    EXACT_MATCH = 0.95  # Above it, larger scales are only tried as long as they are better
+    PERFECT_MATCH = 0.999  # From here on, no other scale is tried
 
     # Threads
     SCALE_SEARCH_THREADS = 4  # Threads per multi-scale search (ADARE_CV_THREADS); speed only, not results

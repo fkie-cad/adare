@@ -284,8 +284,8 @@ class ImageDecoder:
             tuple: (screenshot_img, icon_img, icon_mask)
                 - screenshot_img: BGR image (3 channels)
                 - icon_img: BGR image (3 channels)
-                - icon_mask: Single-channel uint8 mask (255=opaque, 0=transparent)
-                            or None if icon has no alpha channel
+                - icon_mask: Single-channel uint8 mask (255=opaque, 0=transparent, see
+                            _opaque_pixels) or None if no pixel is transparent
         """
         try:
             # Preprocess: Convert SVG to PNG if needed
@@ -306,10 +306,11 @@ class ImageDecoder:
             icon_mask = None
             if len(icon_img.shape) == 3 and icon_img.shape[2] == 4:
                 # BGRA format: split into BGR + alpha
-                icon_mask = icon_img[:, :, 3]  # 4th channel = alpha
-                icon_img = icon_img[:, :, :3]  # First 3 channels = BGR
-
-                log.info(f"Icon alpha channel extracted as mask ({np.sum(icon_mask < 255)} transparent pixels)")
+                alpha = icon_img[:, :, 3]
+                icon_img = icon_img[:, :, :3]
+                if alpha.min() < np.iinfo(alpha.dtype).max:
+                    icon_mask = ImageDecoder._opaque_pixels(alpha)
+                    log.info(f"Icon alpha channel extracted as mask ({np.sum(icon_mask == 0)} transparent pixels)")
             else:
                 # BGR or grayscale: no alpha channel
                 log.debug("Icon has no alpha channel, no mask needed")
@@ -321,6 +322,19 @@ class ImageDecoder:
             raise
         except Exception as e:
             raise ImageDecodingError(f"Image decoding failed: {e}") from e
+
+    @staticmethod
+    def _opaque_pixels(alpha: np.ndarray) -> np.ndarray:
+        """Binary mask (255/0) of the pixels to compare with the screen.
+
+        matchTemplate compares every pixel whose mask value is not 0, however faint it is. But
+        the screen shines through shadows and smoothed edges, so only opaque pixels are used.
+        An icon that hardly has any (thin or translucent) keeps its more-than-half opaque ones.
+        """
+        full = np.iinfo(alpha.dtype).max
+        opaque, visible = alpha >= full * CVConstants.OPAQUE_ALPHA, alpha > full // 2
+        chosen = opaque if 2 * np.count_nonzero(opaque) >= np.count_nonzero(visible) else visible
+        return np.where(chosen, np.uint8(255), np.uint8(0))
 
     @staticmethod
     def decode_images(screenshot_bytes: bytes, icon_bytes: bytes) -> tuple[np.ndarray, np.ndarray] | None:
@@ -397,7 +411,7 @@ def non_maximum_suppression(
     similarities: list[float],
     sizes: list[tuple[int, int]],
     overlap_threshold: float = 0.5,
-) -> tuple[list[tuple[int, int]], list[float]]:
+) -> list[int]:
     """Apply non-maximum suppression to remove overlapping detections.
 
     Keeps the match with highest similarity when IoU (Intersection over Union)
@@ -413,7 +427,8 @@ def non_maximum_suppression(
             - Higher values = more aggressive suppression
 
     Returns:
-        Tuple of (filtered_locations, filtered_similarities) with overlaps removed
+        Indices of the kept matches, in input order. Indices and not locations, because
+        matches of different sizes can share a center.
 
     Algorithm:
         1. Sort matches by similarity (highest first)
@@ -425,18 +440,19 @@ def non_maximum_suppression(
         >>> locations = [(100, 100), (105, 102), (500, 500)]
         >>> similarities = [0.9, 0.85, 0.8]
         >>> sizes = [(50, 50), (50, 50), (50, 50)]
-        >>> filtered = non_maximum_suppression(locations, similarities, sizes)
-        # Returns 2 matches: (100, 100) suppresses (105, 102), (500, 500) kept
+        >>> non_maximum_suppression(locations, similarities, sizes)
+        [0, 2]
+        # (100, 100) suppresses (105, 102), (500, 500) kept
     """
     if not locations or not similarities or not sizes:
-        return [], []
+        return []
 
     if len(locations) != len(similarities) or len(locations) != len(sizes):
         log.warning(
             f"NMS input length mismatch - locations: {len(locations)}, "
             f"similarities: {len(similarities)}, sizes: {len(sizes)}"
         )
-        return locations, similarities
+        return list(range(len(locations)))
 
     # Convert to numpy arrays for efficient computation
     locations_arr = np.array(locations)
@@ -472,13 +488,9 @@ def non_maximum_suppression(
                 break
 
     # Return only non-suppressed matches
-    kept_indices = np.where(keep_mask)[0]
-    filtered_locations = [locations[i] for i in kept_indices]
-    filtered_similarities = [similarities[i] for i in kept_indices]
-
-    log.info(f"NMS kept {len(filtered_locations)} of {len(locations)} matches (overlap_threshold: {overlap_threshold})")
-
-    return filtered_locations, filtered_similarities
+    kept_indices = np.where(keep_mask)[0].tolist()
+    log.info(f"NMS kept {len(kept_indices)} of {len(locations)} matches (overlap_threshold: {overlap_threshold})")
+    return kept_indices
 
 
 def _calculate_iou(center1: np.ndarray, size1: np.ndarray, center2: np.ndarray, size2: np.ndarray) -> float:
@@ -530,14 +542,14 @@ class HomographyCalculator:
     """Handles homography calculations for feature matching."""
 
     @staticmethod
-    def calculate_center_from_homography(
+    def locate_icon(
         src_pts: np.ndarray,
         dst_pts: np.ndarray,
         icon_shape: tuple[int, int],
         ransac_threshold: float = CVConstants.SIFT_RANSAC_THRESHOLD,
         screenshot_shape: tuple[int, int] | None = None,
-    ) -> tuple[int, int] | None:
-        """Calculate icon center using homography transformation."""
+    ) -> tuple[tuple[int, int], float] | None:
+        """Center and scale of the icon in the screenshot, from its matched key points."""
         try:
             M, _ = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, ransac_threshold)
 
@@ -560,10 +572,30 @@ class HomographyCalculator:
                         )
                         return None
 
-                return center_x, center_y
+                return (center_x, center_y), HomographyCalculator._scale(transformed_corners.reshape(4, 2), w, h)
+            return None
 
         except Exception as e:
             raise HomographyCalculationError(f"Homography calculation failed: {e}") from e
+
+    @staticmethod
+    def _scale(corners: np.ndarray, icon_w: int, icon_h: int) -> float:
+        """Scale of the icon whose *corners* (clockwise from top left) were found.
+
+        1.0 unless the corners form a clearly larger or smaller copy of the icon: a few
+        imprecise key points can give any shape, and most icons are shown at their own size.
+        """
+        top, right, bottom, left = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
+        scales = np.array([top / icon_w, bottom / icon_w, left / icon_h, right / icon_h])
+        min_scale, max_scale = CVConstants.MULTISCALE_TEMPLATE_SCALE_RANGE
+        if (
+            not cv2.isContourConvex(corners)
+            or not min_scale <= scales.min() <= scales.max() <= max_scale
+            or scales.max() > scales.min() * CVConstants.HOMOGRAPHY_MAX_DISTORTION
+        ):
+            return 1.0
+        scale = float(np.mean(scales))
+        return scale if abs(scale - 1.0) > CVConstants.HOMOGRAPHY_SCALE_TOLERANCE else 1.0
 
     @staticmethod
     def calculate_centroid(points: np.ndarray) -> tuple[int, int]:

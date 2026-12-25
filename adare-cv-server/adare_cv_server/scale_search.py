@@ -101,7 +101,8 @@ def scaled_size(
     icon_shape: tuple[int, ...], scale: float, screenshot_shape: tuple[int, ...], min_size: int
 ) -> tuple[int, int] | None:
     """(width, height) of the icon at *scale*, or None if it is too small or larger than the screenshot."""
-    width, height = int(icon_shape[1] * scale), int(icon_shape[0] * scale)
+    # round() only removes the float error: 180 * 0.35 is 62.99999999999999, which int() makes 62
+    width, height = int(round(icon_shape[1] * scale, 6)), int(round(icon_shape[0] * scale, 6))
     if width < min_size or height < min_size:
         log.info(f"Skipping scale {scale:.2f}x - icon would be {width}x{height} (below minimum {min_size}x{min_size})")
         return None
@@ -117,14 +118,21 @@ def scaled_size(
 def search_scales(
     match_scale: Callable[[float], ScalePeaks | None], scales: Iterable[float], label: str
 ) -> tuple[list[ScaleMatch], float | None]:
-    """All matches of *match_scale* over *scales*, and the scale of an exact match (> 0.95), which ends the search."""
+    """All matches of *match_scale* over *scales*, and the scale of an exact match (> 0.95), which ends the search.
+
+    At 95% of its size an icon is often similar enough to count as exact, so the search
+    goes on until the next scale is not better (or cannot be).
+    """
     matches: list[ScaleMatch] = []
+    exact: ScalePeaks | None = None
 
     def match_in_slot(scale: float) -> ScalePeaks | None:
         with cpu_slots():
             return match_scale(scale)
 
     for peaks in map_in_order(match_in_slot, scales):
+        if exact and (peaks is None or peaks.best <= exact.best):
+            break
         if peaks is None:
             continue
         width, height = peaks.size
@@ -137,9 +145,13 @@ def search_scales(
                 f"{label} match at scale {peaks.scale:.2f}x ({width}x{height} pix.): "
                 f"similarity {similarity:.3f} at {center}"
             )
-        if peaks.best > 0.95:
-            log.info(f"Early termination at scale {peaks.scale:.2f}x - found exact match ({peaks.best:.3f})")
-            return matches, peaks.scale
+        if peaks.best > CVConstants.EXACT_MATCH:
+            exact = peaks
+            if peaks.best >= CVConstants.PERFECT_MATCH:
+                break
+    if exact:
+        log.info(f"Early termination at scale {exact.scale:.2f}x - found exact match ({exact.best:.3f})")
+        return matches, exact.scale
     return matches, None
 
 
@@ -151,23 +163,22 @@ def best_matches(
         log.info(f"{label} - no matches above fallback threshold {fallback_threshold}")
         return FeatureMatchingResult([], [], method)
 
-    locations, similarities = non_maximum_suppression(
+    kept = non_maximum_suppression(
         [m.location for m in matches],
         [m.similarity for m in matches],
         [m.size for m in matches],
         overlap_threshold=CVConstants.NMS_OVERLAP_THRESHOLD,
     )
-    # Several scales can match at one location: the last one gives scale and size
-    by_location = {m.location: m for m in matches}
-    ranked = sorted(zip(locations, similarities, strict=True), key=lambda match: match[1], reverse=True)
+    # Several scales can match at one location, so each kept match brings its own scale and size
+    ranked = sorted((matches[i] for i in kept), key=lambda match: match.similarity, reverse=True)
 
-    best = ranked[0][1]
+    best = ranked[0].similarity
     level = f"threshold {threshold}" if best >= threshold else f"fallback {fallback_threshold}"
     log.info(f"{label} found {len(ranked)} matches (best: {best:.3f} >= {level})")
     return FeatureMatchingResult(
-        [location for location, _ in ranked],
-        [similarity for _, similarity in ranked],
+        [m.location for m in ranked],
+        [m.similarity for m in ranked],
         method,
-        scales=[by_location[location].scale for location, _ in ranked],
-        sizes=[by_location[location].size for location, _ in ranked],
+        scales=[m.scale for m in ranked],
+        sizes=[m.size for m in ranked],
     )

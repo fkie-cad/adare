@@ -193,6 +193,23 @@ def test_aggregation_limits_the_results_and_estimates_missing_sizes():
     assert server._aggregate_matches([], 2, (20, 10))['method_used'] == 'no_matches'
 
 
+def test_aggregation_reports_a_click_point_once_with_the_box_of_its_best_match():
+    """A small and a large box around one center both pass the NMS (their IoU is low)."""
+    small, large = _match((50, 50), 0.8, 'canny_edge', size=(10, 10)), _match((50, 50), 0.9, 'orb', size=(40, 40))
+    for matches in ([small, large], [large, small]):
+        result = server._aggregate_matches([*matches, _match((200, 50), 0.5)], 10, (20, 20))
+        assert result['locations'] == [(50, 50), (200, 50)]
+        assert result['sizes'] == [[40, 40], [20, 20]]
+        assert result['methods'] == ['orb', 'template']
+        assert result['contributing_methods'] == [['canny_edge', 'orb'], ['template']]
+
+
+def test_aggregation_gives_the_box_of_the_match_that_was_kept_among_equals():
+    matches = [_match((50, 50), 0.9, 'canny_edge', size=(20, 20)), _match((50, 50), 0.9, 'template', size=(22, 22))]
+    result = server._aggregate_matches(matches, 10, (20, 20))
+    assert (result['methods'], result['sizes']) == (['template'], [[22, 22]])
+
+
 @pytest.mark.parametrize(
     ('center', 'size', 'expected'),
     [((50, 50), (20, 20), 1.0), ((60, 50), (20, 20), 1 / 3), ((70, 50), (20, 20), 0.0), ((90, 90), (20, 20), 0.0)],
@@ -204,5 +221,5 @@ def test_iou(center, size, expected):
 
 def test_suppression_keeps_input_order_and_the_last_of_equals():
     kept = non_maximum_suppression([(0, 0), (100, 0), (1, 0)], [0.9, 0.95, 0.9], [(20, 20)] * 3)
-    assert kept == ([(100, 0), (1, 0)], [0.95, 0.9])
-    assert non_maximum_suppression([], [], []) == ([], [])
+    assert kept == [1, 2]
+    assert non_maximum_suppression([], [], []) == []
