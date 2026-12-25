@@ -2,9 +2,9 @@
   "ruff": {
     "B007": 1,
     "B904": 4,
-    "B905": 4,
+    "B905": 1,
     "BLE001": 74,
-    "C901": 71,
+    "C901": 70,
     "E402": 160,
     "RET504": 6,
     "S110": 9,
@@ -14,15 +14,15 @@
     "SIM117": 14
   },
   "mypy": {
-    "arg-type": 353,
-    "assignment": 313,
+    "arg-type": 329,
+    "assignment": 309,
     "attr-defined": 304,
-    "call-arg": 14,
+    "call-arg": 13,
     "call-overload": 2,
     "dict-item": 2,
     "func-returns-value": 1,
     "has-type": 2,
-    "index": 26,
+    "index": 25,
     "list-item": 4,
     "misc": 42,
     "name-defined": 1,
@@ -37,7 +37,7 @@
     "type-var": 1,
     "union-attr": 178,
     "valid-type": 35,
-    "var-annotated": 43
+    "var-annotated": 41
   },
   "oversized_files": {
     "adare/adare/hypervisor/qemu/libvirt_xml_builder.py": 1031,

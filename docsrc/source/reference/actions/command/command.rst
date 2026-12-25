@@ -53,6 +53,21 @@ Usage Examples
          admin: true
          description: "Install with administrator rights"
 
+**Background Process**
+
+.. code-block:: yaml
+
+   actions:
+     - command:
+         command: "python3 -m http.server 8080"
+         background: true
+         description: "Serve files while the next steps run"
+
+The step succeeds once the process has started; if the command ends with an error within the
+first 100 ms, the step fails. The process keeps running until it ends or the VM stops, its
+output is discarded and ``timeout`` has no effect. ``capture`` is refused, because there is no
+output yet.
+
 Parameters
 ----------
 
@@ -84,6 +99,9 @@ Parameters
    * - ``timeout``
      - float
      - Command timeout in seconds
+   * - ``background``
+     - boolean
+     - Start the command and go on without waiting for it (default: false), see below
    * - ``allow_failure``
      - boolean
      - Continue on non-zero exit code (default: false)

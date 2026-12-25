@@ -33,7 +33,7 @@ Counting rules, chosen to match the in-memory semantics they replace:
 import json
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +140,8 @@ class ExperimentTally:
     nested_tests: int = 0
     # GUI actions whose automatic effect check saw no screen change (evidence screenshots kept)
     unchanged_actions: int = 0
+    # Names of the experiment's tests that have no event in this run (the stored verdict is then TEST_MISSING)
+    tests_not_run: tuple[str, ...] = ()
 
     loops: tuple[LoopSummary, ...] = field(default_factory=tuple)
 
@@ -356,6 +358,19 @@ def load_event_rows(session, experiment_run_ulid: str) -> list[EventRow]:
     return rows
 
 
+def load_tests_not_run(session, experiment_run_ulid: str) -> tuple[str, ...]:
+    """Names of the tests the run's experiment declares and the run never reached, as its verdict counts them."""
+    from adare.database.models.project_models import ExperimentRun
+    from adare.database.models.run_verdict import test_key, tests_not_run
+
+    run = session.get(ExperimentRun, experiment_run_ulid)
+    if run is None or run.experiment is None:
+        return ()
+    ran = [test_key(event.abstract_test) for event in run.tests]
+    declared = [(test.name, test.testfunction_id) for test in run.experiment.abstract_tests]
+    return tuple(name for name, _ in tests_not_run(ran, declared))
+
+
 def tally_from_database(project_path: Path, experiment_run_ulid: str) -> ExperimentTally | None:
     """Build the tally for a run from its project database.
 
@@ -367,11 +382,12 @@ def tally_from_database(project_path: Path, experiment_run_ulid: str) -> Experim
     try:
         with ExperimentApi(project_path) as api:
             rows = load_event_rows(api._session, experiment_run_ulid)
+            not_run = load_tests_not_run(api._session, experiment_run_ulid)
     except (SQLAlchemyError, OSError, ValueError, KeyError) as e:
         log.warning(f"Could not recompute run tally for {experiment_run_ulid} from the database: {e}")
         return None
 
-    tally = build_tally(rows)
+    tally = replace(build_tally(rows), tests_not_run=not_run)
     log.info(
         f"Run tally for {experiment_run_ulid} from database: "
         f"actions {tally.successful_actions}/{tally.total_actions} "
@@ -399,9 +415,15 @@ def summary_arguments(tally: ExperimentTally | None, execution_result) -> dict[s
     From the tally when it knows of any execution; else from the playbook's own result,
     which counts top-level actions only; else, for a run that never got that far, a failure
     with nothing executed.
+
+    A declared test that did not run is no success, like in the stored verdict
+    (``compute_result_status``); there, too, INCONCLUSIVE outranks it.
     """
     success = bool(getattr(execution_result, 'success', False))
-    if tally is not None and tally.has_executions:
-        counts = {name: getattr(tally, name) for name in _SUMMARY_COUNTS}
-        return {'success': success and tally.all_passed, 'breakdown': tally, **counts}
-    return {'success': success, **{name: getattr(execution_result, name, 0) for name in _SUMMARY_COUNTS}}
+    if tally is None or not (tally.has_executions or tally.tests_not_run):
+        return {'success': success, **{name: getattr(execution_result, name, 0) for name in _SUMMARY_COUNTS}}
+    if tally.tests_not_run and not tally.inconclusive_tests:
+        success = False
+    counted: Any = tally if tally.has_executions else execution_result
+    counts = {name: getattr(counted, name, 0) for name in _SUMMARY_COUNTS}
+    return {'success': success and tally.all_passed, 'breakdown': tally, **counts}

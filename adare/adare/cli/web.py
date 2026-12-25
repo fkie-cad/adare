@@ -230,6 +230,7 @@ def _resolve_submit_action(api, entity_type, name):
     if not precheck.success:
         # non-fatal: fall back to a plain create; the server remains authoritative
         log.warning(f'submission pre-check unavailable: {precheck.error.message}')
+        print(f'Could not check the submission first: {precheck.error.message}')
         return 'create'
 
     info = precheck.data or {}

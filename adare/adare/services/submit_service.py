@@ -14,6 +14,8 @@ from adare.core.dto.web import SubmitRequest, SubmitResult
 from adare.core.result import Result
 
 if TYPE_CHECKING:
+    import requests
+
     from adare.webappaccess.gitea_api import GiteaApiClient
 
 log = logging.getLogger(__name__)
@@ -32,6 +34,17 @@ def _gitea_client() -> GiteaApiClient:
     if not user_session:
         raise NotLoggedInError(log, message='You must be logged in to submit content')
     return GiteaApiClient(config_server.GITEA_URL, user_session['gitea_token'])
+
+
+def _error_text(response: requests.Response) -> str:
+    """The reason the server gives in the body of a refused request, else its status line."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and (body.get('error') or body.get('detail')):
+        return str(body.get('error') or body.get('detail'))
+    return f'{response.status_code} {response.reason}'
 
 
 class SubmitService:
@@ -143,6 +156,10 @@ class SubmitService:
                 headers=header,
                 timeout=config_server.TIMEOUT_SECONDS,
             )
+            if response.status_code == 400:
+                reason = _error_text(response)
+                log.error(f"The server refused the submission pre-check: {reason}")
+                return Result.fail(code="PrecheckRejected", message=f"The server refused the pre-check: {reason}")
             response.raise_for_status()
             return Result.ok(response.json())
         except NotLoggedInError as e:

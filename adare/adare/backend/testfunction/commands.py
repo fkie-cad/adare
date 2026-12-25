@@ -373,7 +373,7 @@ def _refresh_global_testfunction(manager, source_py: Path, source_req: Path, nam
     return target_py, target_req
 
 
-def testfunction_sync_all(root: Path, skip_names: tuple[str, ...] = ('visual',)) -> dict:
+def testfunction_sync_all(root: Path, skip_names: tuple[str, ...] = ()) -> dict:
     """Walk root/<name>/ dirs and upsert each testfunction by hash."""
     from adare.backend.testfunction.manager import TestfunctionManager
     from adare.database.api.testfunction import TestfunctionDbApi

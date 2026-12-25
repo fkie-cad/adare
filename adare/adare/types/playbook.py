@@ -221,6 +221,13 @@ class CaptureSpec:
             raise ValueError(f"CaptureSpec.source must be one of {valid_sources}, got '{self.source}'")
 
 
+#: Why a command cannot have both options.
+BACKGROUND_CAPTURE = (
+    "'capture' cannot be combined with 'background: true': a background command returns before its output exists. "
+    "Write the output to a file and read it with a later command."
+)
+
+
 @attrs.define
 class CommandAction:
     command: str  # Required field - the shell command to execute
@@ -232,7 +239,7 @@ class CommandAction:
     timeout: float | None = None
     shell: bool = False
     admin: bool = False  # Run with elevated privileges (Windows: RunAs, Linux: sudo)
-    background: bool = False  # Run without waiting for completion
+    background: bool = False  # Run without waiting for completion (timeout has no effect, no capture)
     capture: CaptureSpec | None = None  # Capture command output to variable
     allow_failure: bool = False  # Continue execution even if command returns non-zero exit code
     machine: str | None = None
@@ -577,13 +584,15 @@ class Playbook:
 
 
 def parse_playbook(yaml_path: str | Path) -> Playbook:  # Accept Path or str
-    yaml_path = Path(yaml_path)  # Ensure it's a Path object
+    return parse_playbook_text(Path(yaml_path).read_text())
 
+
+def parse_playbook_text(text: str) -> Playbook:
+    """Parse and validate the content of a ``playbook.yml``."""
     # Use custom YAML loader to handle our custom tags
     from adarelib.testset.yaml.customloader import get_custom_loader
 
-    with yaml_path.open('r') as f:
-        data = yaml.load(f, Loader=get_custom_loader())
+    data = yaml.load(text, Loader=get_custom_loader())
 
     check_timestamp_filters(data)
 

@@ -164,6 +164,7 @@ class HostsideClient:
         inherit_env: bool = True,
         admin: bool = False,
         websocket_timeout: float | None = None,
+        background: bool = False,  # no difference: a command is staged as file operations, never started
     ) -> dict[str, Any]:
         return self.session.handle_command(shell_command, shell=shell, admin=admin, cwd=cwd)
 

@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from adare.types.playbook import (
+    BACKGROUND_CAPTURE,
     ActionTestAction,
     ActionType,
     BlockAction,
@@ -805,6 +806,18 @@ class MachineRoutingValidator(PlaybookValidator):
                 self._check_actions(action.actions, valid_keys, result, action_offset=action_index)
 
 
+class BackgroundCommandValidator(PlaybookValidator):
+    """Refuses ``capture`` on a background command: there is no output to capture yet."""
+
+    def validate(self, playbook: Playbook) -> ValidationResult:
+        result = ValidationResult()
+        for index, top_level in enumerate(playbook.actions):
+            for action in iter_actions([top_level]):
+                if isinstance(action, CommandAction) and action.background and action.capture:
+                    result.add_error(BACKGROUND_CAPTURE, index, type(action).__name__, 'capture')
+        return result
+
+
 def validate_playbook(playbook: Playbook) -> None:
     """
     Validate playbook and raise ValueError if validation fails.
@@ -844,6 +857,7 @@ def validate_playbook(playbook: Playbook) -> None:
         filter_validator,
         machine_routing_validator,
         archive_dst_validator,
+        BackgroundCommandValidator(),
     ]
 
     # Collect all validation results

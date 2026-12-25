@@ -188,7 +188,8 @@ class TestTestfunctionServiceListAll:
         tf.name = "check_file"
         mock_ctx = MagicMock()
         mock_ctx.get_testfunction_files.return_value = [tf_file]
-        mock_ctx.get_testfunctions_by_file.return_value = [tf]
+        tf.dotnotation = "checks.check_file"
+        tf_file.test_functions = [tf]
         mock_api_cls.return_value.__enter__ = MagicMock(return_value=mock_ctx)
         mock_api_cls.return_value.__exit__ = MagicMock(return_value=False)
 

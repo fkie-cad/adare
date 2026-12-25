@@ -7,6 +7,7 @@ checking experiment/run existence, and retrieving run details from the server.
 
 import json
 import logging
+from io import BytesIO
 from pathlib import Path
 
 import requests
@@ -57,6 +58,14 @@ class ApiClient:
             file_bytes = Path(path).read_bytes()
             request_files[name] = (Path(path).name, file_bytes, 'text/plain')
         return request_files
+
+    @staticmethod
+    def _post_multipart(url: str, header: dict, request_files: dict) -> requests.Response:
+        """POST the files, sent in blocks: sent as one string, all of it would have to leave within one timeout."""
+        prepared = requests.Request('POST', url, files=request_files).prepare()
+        body: bytes = prepared.body
+        header = {**header, 'Content-Type': prepared.headers['Content-Type']}
+        return requests.post(url, headers=header, data=BytesIO(body), timeout=config_server.upload_timeout(len(body)))
 
     def _get_auth_header(self) -> dict:
         """
@@ -114,7 +123,7 @@ class ApiClient:
         url = config_server.PUBLISH_RUN_URL
         request_files = {**request_files, 'metadata': (None, json.dumps(data))}
         try:
-            response = requests.post(url, headers=header, files=request_files, timeout=config_server.TIMEOUT_SECONDS)
+            response = self._post_multipart(url, header, request_files)
         except requests.exceptions.Timeout:
             raise ApiConnectionError(
                 log,

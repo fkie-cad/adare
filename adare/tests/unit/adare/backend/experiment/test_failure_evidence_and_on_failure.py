@@ -23,6 +23,7 @@ from adare.types.playbook import (
     WaitCondition,
     WaitUntilAction,
     parse_playbook,
+    parse_playbook_text,
 )
 
 pytestmark = pytest.mark.unit
@@ -94,15 +95,10 @@ def test_unknown_top_level_key_is_still_rejected():
 
 
 def test_on_failure_loads_back_from_the_stored_yaml():
-    from adare.database.api.playbook import PlaybookApi
-
-    api = PlaybookApi.__new__(PlaybookApi)
-    steps = api._load_on_failure_from_yaml(
-        "actions:\n  - idle:\n      duration: 1\non_failure:\n  - idle:\n      duration: 2\n"
-    )
+    text = "actions:\n  - idle:\n      duration: 1\n"
+    steps = parse_playbook_text(text + "on_failure:\n  - idle:\n      duration: 2\n").on_failure
     assert isinstance(steps[0], IdleAction) and steps[0].duration == 2
-    assert api._load_on_failure_from_yaml("actions:\n  - idle:\n      duration: 1\n") == []
-    assert api._load_on_failure_from_yaml(None) == []
+    assert not parse_playbook_text(text).on_failure
 
 
 # --- evidence ------------------------------------------------------------------------

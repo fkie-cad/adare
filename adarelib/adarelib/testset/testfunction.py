@@ -234,7 +234,9 @@ def get_testclass_from_testfunction(testfunction: str, testfunction_collection: 
     Get test class from testfunction collection.
 
     Returns None if testfunction module or function not found.
-    Handles both 'standard.function' and 'function' formats.
+    Handles both 'standard.function' and 'function' formats. A function may carry the
+    prefix in its own name (``@testfunction(name='visual.exists')``): it is found under
+    that name, in the collection of the same name first, then in any other one.
     """
     if '.' not in testfunction:
         # No prefix - assume standard collection
@@ -246,6 +248,13 @@ def get_testclass_from_testfunction(testfunction: str, testfunction_collection: 
 
     # Defensive lookup - use .get() to avoid KeyError
     collection = testfunction_collection.get(testfunction_list)
+    if collection is not None and testfunction_name in collection:
+        return collection[testfunction_name]
+    for functions in (collection or {}, *testfunction_collection.values()):
+        found: type | None = functions.get(testfunction)
+        if found is not None:
+            return found
+
     if collection is None:
         # Collection not found - check if it failed to load
         load_failures = get_module_load_failures()
@@ -258,9 +267,7 @@ def get_testclass_from_testfunction(testfunction: str, testfunction_collection: 
             log.error(
                 f"Testfunction collection '{testfunction_list}' not found in available collections: {list(testfunction_collection.keys())}"
             )
-        return None
-
-    return collection.get(testfunction_name)
+    return None
 
 
 def get_missing_testfunctions(testset: TestsetFile, testfunction_collection: dict) -> list:

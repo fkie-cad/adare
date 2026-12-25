@@ -10,12 +10,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from subprocess import PIPE, Popen, TimeoutExpired
-from typing import NamedTuple
+from typing import IO, NamedTuple
 
 log = logging.getLogger(__name__)
 
@@ -211,16 +212,35 @@ def _copy_executable_to_local(command: str | list[str]) -> str | list[str]:
     return [local_exe, *command[1:]] if isinstance(command, list) else local_exe
 
 
+def _read_to_end(stream: IO[bytes]) -> None:
+    with contextlib.suppress(OSError, ValueError), stream:  # ValueError: closed by communicate()
+        while stream.read(65536):
+            pass
+
+
+def _discard_output(process: Popen) -> None:
+    """Keep reading what a background process writes: a full or closed pipe would block or kill it."""
+    for stream in (process.stdout, process.stderr):
+        if stream:
+            threading.Thread(target=_read_to_end, args=(stream,), daemon=True).start()
+
+
 def _background_result(process: Popen) -> dict:
     """Result for a background command: its PID, or its output if it exited within 100 ms."""
     time.sleep(0.1)
     returncode = process.poll()
     if returncode is None:
         log.info(f"Background process {process.pid} started successfully")
+        _discard_output(process)
         return {'returncode': None, 'stdout': '', 'stderr': '', 'pid': process.pid, 'background': True}
 
-    stdout, stderr = process.communicate()
-    log.error(f"Background process {process.pid} exited immediately with return code {returncode}")
+    try:
+        stdout, stderr = process.communicate(timeout=DRAIN_SECONDS)
+    except TimeoutExpired as e:  # `server &` in a shell: the shell is gone, its child still holds the output
+        stdout, stderr = e.output, e.stderr
+        _discard_output(process)
+    level = logging.ERROR if returncode else logging.INFO
+    log.log(level, f"Background process {process.pid} exited immediately with return code {returncode}")
     return {
         'returncode': returncode,
         'stdout': _decode(stdout),

@@ -529,6 +529,14 @@ class ExperimentFlowConsole:
             )
             summary_parts.append(f"{indent}🧪 {test_summary_txt}{test_detail}")
 
+        # Declared, but the run never got to them
+        not_run = getattr(breakdown, 'tests_not_run', ())
+        if not_run:
+            names = ', '.join(not_run[:5]) + (', ...' if len(not_run) > 5 else '')
+            summary_parts.append(
+                f"{indent}⚠️  [bold yellow]{len(not_run)}[/bold yellow] declared test(s) did not run: {escape(names)}"
+            )
+
         # Started but never reported completion: never let this hide behind a count.
         incomplete = (
             (getattr(breakdown, 'incomplete_actions', 0) + getattr(breakdown, 'incomplete_tests', 0))

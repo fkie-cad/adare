@@ -44,7 +44,7 @@ functions:
       - '``icon`` and ``image`` use the CV icon pipeline with a relaxed match threshold (0.5): it tolerates scale and some theme change, but a differently drawn icon (another version, another icon set) may not match, and a similar-looking icon may.'
       - '``icon`` names come from ``icon-library.yml``; they are extracted from Windows targets only, through the guest agent. On other guests use ``image`` with a template PNG.'
       - 'Precedence when several are given: ``text``, then ``icon``, then ``image``; the others are ignored.'
-      - '``window`` captures the first window whose title matches (Linux guests); on Windows the full screen is searched.'
+      - '``window`` captures the first window whose title matches (Linux guests); on Windows the full screen is searched. It needs the agent GUI mode (``settings.gui_execution_mode: agent``).'
       - 'It needs a running guest screen: the hostside backend evaluates tests after the guest shut down, so screen checks cannot run there.'
     use_cases:
       - title: A dialog or message appeared

@@ -29,7 +29,7 @@ class PyDecoratedAttributeAdapter:
 class PyDecoratedParamAnalyzer:
     """Adapter that mimics PyClassAnalyzer for the synthetic parameter class of a @testfunction."""
 
-    def __init__(self, func_name: str, func_node: ast.FunctionDef):
+    def __init__(self, func_name: str, func_node: ast.FunctionDef | ast.AsyncFunctionDef):
         self.name = f'_DecoratorParam_{func_name}'
         self._func_node = func_node
 
@@ -78,7 +78,7 @@ class PyDecoratedParamAnalyzer:
 class PyDecoratedFunctionAnalyzer:
     """Adapter that mimics PyClassAnalyzer for a @testfunction-decorated function."""
 
-    def __init__(self, func_node: ast.FunctionDef, decorator_call: ast.Call):
+    def __init__(self, func_node: ast.FunctionDef | ast.AsyncFunctionDef, decorator_call: ast.Call):
         self._func_node = func_node
         self._decorator_call = decorator_call
         func_name = func_node.name
@@ -111,7 +111,7 @@ class PyDecoratedFunctionAnalyzer:
             return PyDecoratedAttributeAdapter(type_name=self._param_analyzer.name)
         return None
 
-    def get_method(self, method_name: str) -> ast.FunctionDef | None:
+    def get_method(self, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
         if method_name == 'test':
             return self._func_node
         return None
@@ -130,7 +130,7 @@ class PyModuleAnalyzer:
         """Find all @testfunction-decorated functions in the module."""
         results = []
         for node in self.module.body:
-            if not isinstance(node, ast.FunctionDef):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for decorator in node.decorator_list:
                 if not isinstance(decorator, ast.Call):

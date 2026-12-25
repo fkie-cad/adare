@@ -231,7 +231,8 @@ class TestFunction(SerializerMixin, GlobalBase):
 
     @hybrid_property
     def dotnotation(self):
-        return f"{Path(self.file.name).stem}.{self.name}"
+        # A name may carry its prefix itself (visual.exists)
+        return self.name if '.' in self.name else f"{Path(self.file.name).stem}.{self.name}"
 
     @hybrid_property
     def num_parameters(self):

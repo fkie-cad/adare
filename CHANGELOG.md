@@ -57,6 +57,13 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   and the item name no longer leak out of the loop.
 - **A failing CV server is an error**, no longer "not found", which made `not_exists` conditions
   true. Playbooks that passed only because of that now fail.
+- **Runs use the whole playbook.** `capture` and `allow_failure` of top-level commands and the settings
+  `enable_filesystem_diff`, `capture_pcap`, `filter_pcap`, `export_memory_dump`, `export_disk_image`,
+  `gui_execution_mode`, `clock_log`, `collect_system_info`, `forensic_logging` and
+  `auto_pull_on_test_failure` were ignored without a word when a playbook had no `loop`, `stop`,
+  `continue` or `save_variable`: such runs used an incomplete copy from the database. They now do
+  what the playbook says, e.g. take the filesystem snapshots.
+- `capture` on a command with `background: true` is a validation error; there is no output to capture.
 
 ### Security
 - The guest agent no longer writes environment values of shell commands to its log, and guest
@@ -70,9 +77,22 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
 - `adare dev start` runs the environment's post-setup steps after the agent connects, like a run
   does; `--no-postsetup` skips them.
 
+- `adare experiment batch` runs many experiments in parallel through a queue: as many at a time as
+  CPU, RAM and disk have room for (or `--parallel N`). A run that failed before its playbook started
+  is repeated once (`--retries`), a run whose playbook started never is. It does not start on an
+  image known to lack the current guest agent, and stops starting runs when the disk is nearly full.
+- Before a playbook that uses the screen starts, ADARE checks that the guest's display is on, tries to
+  wake it, and otherwise ends the run there ("Display output is not active" used to fail minutes later).
+- A run warns when its VM image lacks the current guest agent, because every run then installs it.
+- `make smoke-live DESKTOP=1` also checks screen tests, background commands, loops and `stop:` in
+  parallel runs on a real VM.
+
 ### Changed
+- Identical screenshots of a run share one file on disk (hard links); names and format are unchanged.
+  The disk usage pages count such files once.
+- Linux guests mount the shared folder as soon as their network is up instead of after 5 s.
 - Icon search runs its stages and scales in parallel: about 6x faster per search on 1080p frames
-  (2.1 s to 0.3 s), same results. `ADARE_CV_THREADS` sets the threads per scale search,
+  (2.1 s to 0.3 s), same results from the parallel search. `ADARE_CV_THREADS` sets the threads per scale search,
   `ADARE_CV_MAX_THREADS` caps the busy threads per server, `ADARE_CV_PARALLEL_STAGES=0` runs the
   stages one after another. A repeated search on an unchanged frame is answered from a cache.
 - Runs end about 5 s sooner: fixed waits are replaced by waiting for the queued events.
@@ -106,13 +126,30 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
 - Command timeouts in the guest also end child processes; output that is not UTF-8 no longer loses
   the exit code; `admin: true` without a shell uses sudo on Linux.
 - Installed software: openSUSE packages, and correct Windows program names and versions.
+- Parallel runs of a project no longer rebuild its agent wheels at the same time after an update.
 - Two runs in one process (web API) no longer lose each other's events. A failed cleanup step no
   longer leaves the process hanging, and a run without a console no longer sometimes waits 15 s.
 - Actions in nested loops and blocks get unique event ids. Diff mode runs `loop:` actions.
 - Experiments with the same test name and function no longer share a database row, so parameters and
   server ids no longer mix, and a reload no longer adds the parameters again. Existing rows are not
   changed; an experiment is separated the next time it is reloaded with changes.
-- `visual.*` tests reach the CV server again; their images are found relative to the playbook folder.
+- `visual.*` tests load, validate and run by their documented names, look at the right machine and
+  find their images relative to the playbook folder. Run `adare test sync` once.
+- Icons with an alpha channel are found by the template search; transparent and faint pixels are no
+  longer compared. A single-coloured icon no longer blocks the CV server (it is found nowhere).
+- Image matches report the box of the best matching scale, ORB and SIFT matches their real scale.
+- `regex_fuzzy` compares the whole match, so patterns with groups and alternatives work.
+- OCR debug files are written when the searched text contains `/` or is very long.
+- `visual.*` tests also work in host GUI mode; they asked the guest agent for the screenshot, which
+  refuses it there. `window` still needs the agent GUI mode.
+- `background: true` on a command works: the step returns at once and the process keeps running.
+- The closing banner no longer reports success when declared tests did not run, and names them.
+- `item`, `index` and `total` of a loop win over playbook variables of the same name.
+- Command events carry the exit code.
+- `adare web` downloads experiments again, publishing large runs no longer times out, and a refused
+  submission check shows the server's reason.
+- A script given to `adare dev agent` is no longer a success when steps were skipped or failed, and
+  `adare mcp` commands no longer block on the server's output.
 - A click right after a search for a similar target (other `sweep` index, `closest_to`, `text_match`
   or `icon`) no longer reuses that match.
 - `adare dev agent` keeps the recorded playbook when a screenshot or model reply fails. `adare dev mcp`

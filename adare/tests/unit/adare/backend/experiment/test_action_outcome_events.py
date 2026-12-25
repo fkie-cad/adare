@@ -8,7 +8,7 @@ from adare.backend.experiment.event_manager import EventManager
 from adare.backend.experiment.execution.base import ActionResult
 from adare.backend.experiment.forensic_reporter import ForensicReporter
 from adare.database.models.project_models import ActionEvent
-from adare.types.playbook import ClickAction, KeyboardAction, Target
+from adare.types.playbook import ClickAction, CommandAction, KeyboardAction, Target
 
 pytestmark = pytest.mark.unit
 
@@ -56,3 +56,8 @@ def test_forensic_log_shows_text_effect_skip_and_error():
     assert details['effect'] == 'unchanged' and details['effect_info'] == {'changed_pixels': 0}
     assert details['skipped'] is True and details['verified'] is False and details['click_attempts'] == 2
     assert details['error'] == 'verify failed'
+
+
+def test_command_event_carries_the_exit_code_of_the_agent():
+    result = ActionResult(success=False, message='failed', data={'returncode': 3, 'stdout': '', 'stderr': 'no'})
+    assert _complete(CommandAction(command='false'), result)['return_code'] == 3

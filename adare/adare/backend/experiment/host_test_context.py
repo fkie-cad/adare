@@ -75,8 +75,8 @@ class HostTestContext:
 
         Args:
             mcp_client: MCP client for CV server
-            websocket_client: WebSocket client for screenshots
-            action_executor: ActionExecutor for file pulls
+            websocket_client: WebSocket client for screenshots of windows and for icons
+            action_executor: ActionExecutor for file pulls and screenshots of the screen
             playbook_dir: Path to playbook directory
             experiment_dir: Path to experiment directory
             os_key: OS profile / build identifier keying the icon cache
@@ -86,7 +86,7 @@ class HostTestContext:
         """
         # Create service instances
         cv_service = CVService(mcp_client)
-        screenshot_service = ScreenshotService(websocket_client)
+        screenshot_service = ScreenshotService(websocket_client, action_executor.simple_actions.gui_executor)
         vm_file_service = VMFileService(action_executor)
         # Icon library uses the same WebSocket client to extract icons on demand.
         icon_library = IconLibrary(os_key=os_key, vm_client=websocket_client)

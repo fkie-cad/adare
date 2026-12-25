@@ -30,6 +30,7 @@ from adare.types.playbook import (
     WaitCondition,
     WaitUntilAction,
 )
+from adarelib.common.variables import VariableRegistry
 
 pytestmark = pytest.mark.unit
 
@@ -47,6 +48,7 @@ class Playbook:
         self.failing: set[str] = set()
         self.on_command = None
         self.events: list = []
+        self.resolver = VariableResolver()
         self.executor = ActionExecutor(execution_context=variables, experiment_run_id='run')
         self.executor.clock.probe = AsyncMock(return_value=None)
         self.executor.simple_actions.execute_command = self._command
@@ -64,7 +66,7 @@ class Playbook:
             action,
             parent_event_id='top',
             event_emitter=EventManager('run', items_map),
-            variable_resolver=VariableResolver(),
+            variable_resolver=self.resolver,
         )
 
 
@@ -223,6 +225,20 @@ class TestVariablesOfALoop:
         inner = LoopAction(items=['x', 'y', 'z'], actions=[cmd('{{item}}{{index}}/{{total}}')])
         await run.run(LoopAction(items=['a', 'b'], actions=[inner, cmd('{{item}}{{index}}/{{total}}')]))
         assert run.ran == ['x0/3', 'y1/3', 'z2/3', 'a0/2', 'x0/3', 'y1/3', 'z2/3', 'b1/2']
+
+    @pytest.mark.parametrize('ending', ['success', 'failure'])
+    async def test_playbook_variables_do_not_hide_the_names_of_the_loop(self, playbook, ending):
+        """Playbook variables are also in the registry of the resolver, as in a real run."""
+        registry = VariableRegistry.from_dict({'item': 'mine', 'index': 'mine', 'total': 'mine', 'other': 'kept'})
+        run = playbook(**registry.to_execution_context())
+        run.resolver = VariableResolver(registry)
+        run.failing = {'y1/2'} if ending == 'failure' else set()
+        inner = LoopAction(items=['x', 'y'], actions=[cmd('{{item}}{{index}}/{{total}}')])
+        await run.run(LoopAction(items=['a'], actions=[cmd('{{item}}{{index}}/{{total}} {{other}}'), inner]))
+        assert run.ran == ['a0/1 kept', 'x0/2', 'y1/2']
+        await run.run(cmd('{{item}} {{index}} {{total}}'))
+        assert run.ran[-1] == 'mine mine mine'
+        assert set(registry.variables) == {'item', 'index', 'total', 'other'}
 
     async def test_a_loop_over_times_leaves_item_to_the_playbook(self, playbook):
         run = playbook()

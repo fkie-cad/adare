@@ -1,43 +1,43 @@
 """
 Screenshot Service for Host-Side Tests.
 
-This service provides screenshot capabilities via WebSocket to the VM,
-abstracting away the WebSocket client details for host-side tests.
+The screen comes from the GUI executor of the run, like the screenshots of its GUI
+actions: from QEMU itself in host GUI mode, else from the guest agent. Only the agent
+knows windows.
 """
 
 import logging
 from typing import Any
 
+from adare.backend.experiment.execution.agent_gui_executor import AgentGUIExecutor
+from adare.backend.experiment.execution.gui_executor_interface import AbstractGUIExecutor
+
 log = logging.getLogger(__name__)
 
 
-def _checked(screenshot: dict[str, Any]) -> dict[str, Any]:
-    """The screenshot, unless the agent answered with an error instead of an image."""
-    if not isinstance(screenshot, dict) or 'image' not in screenshot:
+def _checked(screenshot: dict[str, Any], x: int = 0, y: int = 0) -> dict[str, Any]:
+    """The screenshot in the form host-side tests get it, unless the answer is an error instead of an image."""
+    if not isinstance(screenshot, dict) or not screenshot.get('image'):
         message = screenshot.get('message') if isinstance(screenshot, dict) else screenshot
-        raise RuntimeError(message or 'the agent returned no image')
-    return screenshot
+        raise RuntimeError(message or 'no image returned')
+    return {'offset': {'x': x, 'y': y}, **screenshot}
 
 
 class ScreenshotService:
-    """
-    Screenshot service using WebSocket communication with VM.
+    """Screenshots of the VM for host-side tests."""
 
-    This service wraps the WebSocket client's screenshot functionality
-    and provides a clean interface for host-side tests to capture
-    screen images from the VM.
-    """
-
-    def __init__(self, websocket_client):
+    def __init__(self, websocket_client, gui_executor: AbstractGUIExecutor | None = None):
         """
-        Initialize screenshot service.
-
         Args:
             websocket_client: WebSocket client connected to adarevm
+            gui_executor: GUI executor of the run; without one the agent takes every screenshot
         """
         self.client = websocket_client
+        self.gui_executor = gui_executor or AgentGUIExecutor(websocket_client)
 
     async def _window_screenshots(self, window: str) -> list[dict[str, Any]]:
+        if not isinstance(self.gui_executor, AgentGUIExecutor):
+            raise RuntimeError("'window' needs the agent GUI mode (settings.gui_execution_mode: agent)")
         answer = await self.client.screenshot_window(window)
         # The agent answers with a list, or with one error dict
         return [_checked(shot) for shot in (answer if isinstance(answer, list) else [answer])]
@@ -76,7 +76,7 @@ class ScreenshotService:
                 )
                 return screenshot
             log.debug("Screenshot Service: Capturing full screen")
-            screenshot = _checked(await self.client.screenshot())
+            screenshot = _checked(await self.gui_executor.screenshot())
             log.debug("Screenshot Service: Full screen captured")
             return screenshot
 
@@ -114,8 +114,8 @@ class ScreenshotService:
         try:
             log.debug(f"Screenshot Service: Capturing region ({x}, {y}, {width}x{height})")
 
-            # Use WebSocket client's screenshot with region parameters
-            screenshot = _checked(await self.client.screenshot(x=x, y=y, width=width, height=height))
+            region = {'x': x, 'y': y, 'width': width, 'height': height}
+            screenshot = _checked(await self.gui_executor.screenshot(region), x, y)
 
             log.debug(
                 f"Screenshot Service: Region captured at offset ({screenshot.get('offset', {}).get('x', 0)}, {screenshot.get('offset', {}).get('y', 0)})"

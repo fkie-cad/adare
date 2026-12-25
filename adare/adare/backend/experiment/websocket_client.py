@@ -616,9 +616,10 @@ class AdareVMClient:
         inherit_env: bool = True,
         admin: bool = False,
         websocket_timeout: float = None,
+        background: bool = False,
     ) -> dict[str, Any]:
         """Execute a raw shell command with advanced options."""
-        params = {"shell_command": shell_command}
+        params: dict[str, Any] = {"shell_command": shell_command}
         if cwd is not None:
             params["cwd"] = cwd
         if env is not None:
@@ -631,6 +632,8 @@ class AdareVMClient:
             params["inherit_env"] = inherit_env
         if admin is not None:
             params["admin"] = admin
+        if background:
+            params["background"] = True
 
         # Use command timeout + buffer for WebSocket timeout, or default to 30s
         call_timeout = websocket_timeout or (timeout + 10 if timeout else 30.0)

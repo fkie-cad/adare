@@ -554,26 +554,28 @@ class ExperimentApi(ProjectDatabaseApi):
         pin: dict = {}
 
         with GlobalDatabaseApi() as global_api:
-            testfunction_file = global_api._session.query(TestFunctionFile).filter_by(name=testfunction_set).first()
-            if testfunction_file:
-                testfunction = (
-                    global_api._session.query(TestFunction)
-                    .filter_by(
-                        name=testfunction_type,
-                        file_id=testfunction_file.id,
-                        is_current=True,
-                    )
-                    .first()
-                )
-                if testfunction:
-                    testfunction_id = testfunction.id
-                    pin = {
-                        'testfunction_file_name': testfunction_file.name,
-                        'testfunction_file_version': testfunction_file.version,
-                        'testfunction_file_sha256': testfunction_file.sha256hash,
-                        'testfunction_version': testfunction.version,
-                        'testfunction_sha256': testfunction.sha256hash,
-                    }
+            current = (
+                global_api._session.query(TestFunction, TestFunctionFile)
+                .join(TestFunctionFile, TestFunction.file_id == TestFunctionFile.id)
+                .filter(TestFunction.is_current.is_(True))
+            )
+            in_set = current.filter(TestFunctionFile.name == testfunction_set)
+            # Same order as get_testclass_from_testfunction: a name may carry its prefix itself (visual.exists)
+            found = (
+                in_set.filter(TestFunction.name == testfunction_type).first()
+                or in_set.filter(TestFunction.name == test.function).first()
+                or ('.' in test.function and current.filter(TestFunction.name == test.function).first())
+            )
+            if found:
+                testfunction, testfunction_file = found
+                testfunction_id = testfunction.id
+                pin = {
+                    'testfunction_file_name': testfunction_file.name,
+                    'testfunction_file_version': testfunction_file.version,
+                    'testfunction_file_sha256': testfunction_file.sha256hash,
+                    'testfunction_version': testfunction.version,
+                    'testfunction_sha256': testfunction.sha256hash,
+                }
 
         if not testfunction_id:
             raise TestSetFormatError(

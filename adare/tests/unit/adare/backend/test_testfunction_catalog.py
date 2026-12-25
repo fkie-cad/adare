@@ -141,7 +141,7 @@ def test_bundled_catalog_is_complete():
     bundled = load_catalog(bundled_sources())
     collections = {e.collection for e in bundled}
     assert {'standard', 'visual', 'windows', 'linux'} <= collections
-    assert find(bundled, 'visual.exists').installed  # host-native: always available, never synced
+    assert not find(bundled, 'visual.exists').installed  # like every collection: only after `adare test sync`
     assert len(bundled) >= 40
 
 

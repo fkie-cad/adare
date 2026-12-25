@@ -120,7 +120,7 @@ class TestLoader:
                 else:
                     # legitimate when every used function runs on the host (visual.*); an unknown
                     # function is reported per test by the guest
-                    log.warning("No testfunction files found for the used functions - uploading nothing")
+                    log.info("No testfunction files to upload for the used functions")
             else:
                 log.info("No testfunctions used in playbook - skipping testfunction upload")
         else:
@@ -353,43 +353,27 @@ class TestLoader:
             return set()
 
     def _get_testfunction_files_for_functions(self, function_names: set[str]) -> set[Path]:
-        """Map testfunction names to their file paths."""
+        """The files the guest needs for these functions (functions that run on the host need none)."""
         try:
+            from adare.backend.testfunction.catalog import parse_collection
             from adare.database.api.testfunction import TestfunctionDbApi
             from adare.database.models.global_models import TestFunctionFile
 
             testfunction_files = set()
             with TestfunctionDbApi() as api:
-                # Get all testfunctions grouped by file
-                testfunctions_by_file = api.get_testfunctions_by_file()
-
-                for file_name, testfunctions in testfunctions_by_file.items():
-                    for testfunction in testfunctions:
-                        # Check for exact match first
-                        if testfunction['name'] in function_names:
-                            # Find the actual file path for this testfunction file
-                            testfunction_file_obj = (
-                                api._session.query(TestFunctionFile).filter_by(name=file_name).first()
-                            )
-                            if testfunction_file_obj:
-                                file_path = Path(testfunction_file_obj.path)
-                                testfunction_files.add(file_path)
-                                log.debug(f"Mapped function '{testfunction['name']}' to file: {file_path}")
-                            break
-
-                        # Check for unprefixed standard functions (e.g., 'file_exists' should match 'standard.file_exists')
-                        if '.' in testfunction['name']:
-                            collection, func_name = testfunction['name'].split('.', 1)
-                            if collection == 'standard' and func_name in function_names:
-                                # Find the actual file path for this testfunction file
-                                testfunction_file_obj = (
-                                    api._session.query(TestFunctionFile).filter_by(name=file_name).first()
-                                )
-                                if testfunction_file_obj:
-                                    file_path = Path(testfunction_file_obj.path)
-                                    testfunction_files.add(file_path)
-                                    log.debug(f"Mapped unprefixed function '{func_name}' to standard file: {file_path}")
-                                break
+                for file in api._session.query(TestFunctionFile).all():
+                    used = {
+                        tf.name for tf in file.test_functions if function_names & _playbook_names(file.name, tf.name)
+                    }
+                    if not used:
+                        continue
+                    file_path = Path(file.path)
+                    on_host = {entry.name for entry in parse_collection(file_path, True) if entry.execute_on_host}
+                    if used <= on_host:
+                        log.debug(f"Functions {sorted(used)} run on the host, {file_path} is not uploaded")
+                        continue
+                    testfunction_files.add(file_path)
+                    log.debug(f"Mapped functions {sorted(used)} to file: {file_path}")
 
             log.info(
                 f"Mapped {len(function_names)} functions to {len(testfunction_files)} files: {[f.name for f in testfunction_files]}"
@@ -506,6 +490,14 @@ class TestLoader:
         except (TypeError, KeyError, AttributeError) as e:
             log.error(f"Test Loader: Failed to structure test '{test_name}': {e}", exc_info=True)
             raise ValueError(f"Failed to structure test: {e}") from e
+
+
+def _playbook_names(collection: str, name: str) -> set[str]:
+    """The names a playbook can use for the function ``name`` of ``collection`` (see get_testclass_from_testfunction)."""
+    names = {f'{collection}.{name}'}
+    if '.' in name or collection == 'standard':
+        names.add(name)
+    return names
 
 
 _PRIMITIVE_UNION_HOOK = False

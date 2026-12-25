@@ -218,11 +218,10 @@ def experiment_download(project: Path, experiment_ulid: str):
     if not is_logged_in():
         raise NotLoggedInError(log)
     # check if experiment exists in database
-    exp = experiment_database.get_experiment_by_ulid(experiment_ulid)
-    if exp:
+    if experiment_database.get_experiment_by_ulid(project, experiment_ulid):
         raise ExperimentAlreadyExistsError(
             log,
-            f'experiment {exp} already exists',
+            f'experiment {experiment_ulid} already exists',
         )
 
     # download experiment from webapp

@@ -276,7 +276,7 @@ class EventManager:
             lambda a, r, d: CommandActionCompleteEvent(
                 command_executed=getattr(a, 'command', None),
                 output=r.data.get('output') if r.data else None,
-                return_code=r.data.get('return_code') if r.data else None,
+                return_code=r.data.get('returncode') if r.data else None,
                 **d,
             ),
         )

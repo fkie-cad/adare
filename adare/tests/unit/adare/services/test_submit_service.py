@@ -1,5 +1,6 @@
 """Submitting content as a pull request, against a fake Gitea client."""
 
+import json
 import logging
 from pathlib import Path
 from unittest.mock import patch
@@ -141,3 +142,32 @@ def test_submitting_needs_a_login():
         result = SubmitService().submit_experiment(SubmitRequest(Path('/p'), 'x'))
 
     assert result.error.code == 'NotLoggedIn'
+
+
+@pytest.mark.parametrize(
+    ('body', 'reason'),
+    [
+        ({'error': "unknown entity type 'x'", 'code': 'INVALID'}, "unknown entity type 'x'"),
+        ({'detail': 'malformed request'}, 'malformed request'),
+        (None, '400 Bad Request'),
+    ],
+)
+def test_the_reason_of_a_refused_precheck_reaches_the_user(monkeypatch, capsys, body, reason):
+    from types import SimpleNamespace
+
+    from adare.cli.web import _resolve_submit_action
+
+    response = requests.Response()
+    response.status_code, response.reason = 400, 'Bad Request'
+    response._content = json.dumps(body).encode() if body else b'<html>no json</html>'
+    monkeypatch.setattr(requests, 'post', lambda *args, **kwargs: response)
+    monkeypatch.setattr(
+        'adare.webappaccess.login.WebappLogin',
+        lambda: SimpleNamespace(get_django_authenticated_request_header=dict),
+    )
+    result = SubmitService().precheck_submission('x', 'name')
+    assert not result.success and reason in result.error.message
+
+    api = SimpleNamespace(web=SubmitService())
+    assert _resolve_submit_action(api, 'x', 'name') == 'create'  # the server still checks the submission itself
+    assert reason in capsys.readouterr().out

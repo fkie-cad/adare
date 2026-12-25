@@ -303,10 +303,15 @@ class TestfunctionDbApi(GlobalDatabaseApi):
             return 'created', self.create_testfunction_file_obj(path.parent, path, requirements)
 
         current_hash = combine_hashes([hash_file_sha256(path), hash_file_sha256(requirements)])
-        if existing.sha256hash == current_hash:
+        if existing.sha256hash == current_hash and self.__all_functions_registered(existing, path):
             return 'unchanged', existing
 
         return 'updated', self.update_testfunction_file_obj(path, requirements)
+
+    def __all_functions_registered(self, file_obj: TestFunctionFile, path: Path) -> bool:
+        """False for a file that was registered before ``async`` testfunctions were recognised."""
+        registered = {testfunction.name for testfunction in file_obj.test_functions}
+        return all(self.__get_testname(cls) in registered for cls in PyModuleAnalyzer(path).get_classes('BasicTest'))
 
     def __get_testname(self, t_func_class) -> str:
         return t_func_class.get_attribute('testname').get_value()

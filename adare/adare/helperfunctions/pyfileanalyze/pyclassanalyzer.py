@@ -28,11 +28,11 @@ class PyClassAnalyzer:
                     return PyClassAttributeAnalyzer(attr)
         return None
 
-    def get_method(self, method_name: str) -> ast.FunctionDef | None:
-        return next(
-            (method for method in self.root.body if type(method) is ast.FunctionDef and method.name == method_name),
-            None,
-        )
+    def get_method(self, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        for node in self.root.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == method_name:
+                return node
+        return None
 
     def get_attribute_as_dict(self, attr_name: str) -> dict:
         attr = self.get_attribute(attr_name)

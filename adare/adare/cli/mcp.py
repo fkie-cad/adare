@@ -3,6 +3,7 @@ import base64
 import json
 import logging
 import subprocess
+import tempfile
 from pathlib import Path
 
 from fastmcp import Client
@@ -41,16 +42,13 @@ class MCPServerManager:
                 '--exit-with-parent',  # never outlive this command, even if it is killed
             ]
 
-            # Set up log file redirection if specified
+            # Always to a file: nobody reads a pipe here, and a full one blocks the server
             if self.log_file:
-                log_file_handle = open(self.log_file, 'w')  # noqa: SIM115 - handed to the child process as stdout
+                self._log_file_handle = open(self.log_file, 'w+b')  # noqa: SIM115 - closed by stop_server
                 print(f"📋 MCP server logs will be saved to: {self.log_file}")
-                # Start the server process with logs redirected to file
-                self.process = subprocess.Popen(cmd, stdout=log_file_handle, stderr=subprocess.STDOUT)
-                self._log_file_handle = log_file_handle
             else:
-                # Start the server process with logs captured but not shown
-                self.process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self._log_file_handle = tempfile.TemporaryFile()  # noqa: SIM115 - closed by stop_server
+            self.process = subprocess.Popen(cmd, stdout=self._log_file_handle, stderr=subprocess.STDOUT)
 
             # Wait for server to start
             for attempt in range(30):  # 30 second timeout
@@ -61,6 +59,7 @@ class MCPServerManager:
                 print(f"⏳ Waiting for server to start... ({attempt + 1}/30)")
 
             print("❌ Server failed to start within 30 seconds")
+            self._print_log_tail()
             self.stop_server()
             return False
 
@@ -74,6 +73,12 @@ class MCPServerManager:
             print(f"❌ Unexpected error starting server: {e}")
             log.error(f"Unexpected error starting MCP server: {e}", exc_info=True)
             return False
+
+    def _print_log_tail(self, lines=15):
+        """The last lines the server wrote: why it did not start."""
+        self._log_file_handle.seek(0)
+        for line in self._log_file_handle.read().decode(errors='replace').splitlines()[-lines:]:
+            print(f"   {line}")
 
     async def _is_server_running(self):
         """Check if the MCP server is running."""

@@ -181,15 +181,12 @@ class TestfunctionService:
 
                 items = []
                 for tf_file in testfunction_files:
-                    # Get testfunctions within this file
-                    testfunctions = api.get_testfunctions_by_file(tf_file.id)
-
-                    for tf in testfunctions:
+                    for tf in tf_file.test_functions:
                         items.append(
                             TestfunctionListItem(
                                 id=str(tf.id),
                                 name=tf.name,
-                                dotnotation=f"{tf_file.name}.{tf.name}",
+                                dotnotation=tf.dotnotation,
                                 is_published=getattr(tf_file, 'is_published', False),
                             )
                         )

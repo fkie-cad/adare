@@ -20,6 +20,7 @@ class FakePopen:
     calls: list[tuple] = []
     out = b''
     err = b''
+    stdout = stderr = None
     returncode = 0
     pid = 4711
 
@@ -263,3 +264,25 @@ def test_a_child_that_survives_the_kill_does_not_block_the_result(monkeypatch, g
     monkeypatch.setattr(shell, '_kill_tree', lambda process, is_windows: None)
     result = shell.execute_on_shell(['x'], timeout=1)
     assert result['returncode'] == -1 and result['stdout'] == 'part'
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='uses sh')
+def test_background_process_can_still_write_after_the_call_returned(tmp_path):
+    """Nobody reads its output any more; a closed or full pipe must not stop it."""
+    done = tmp_path / 'done'
+    command = f"sleep 0.4; head -c 300000 /dev/zero; echo late >&2; touch '{done}'"
+    result = shell.execute_on_shell(command, shell=True, background=True)
+    assert result['background'] is True
+    deadline = time.monotonic() + 10
+    while not done.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert done.exists()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='uses sh')
+def test_background_shell_that_leaves_a_child_behind_does_not_block(monkeypatch):
+    monkeypatch.setattr(shell, 'DRAIN_SECONDS', 0.2)
+    started = time.monotonic()
+    result = shell.execute_on_shell('echo up; sleep 5 &', shell=True, background=True)
+    assert time.monotonic() - started < 3
+    assert (result['returncode'], result['background']) == (0, False)

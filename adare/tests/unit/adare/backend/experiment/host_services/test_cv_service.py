@@ -108,9 +108,8 @@ async def _run_visual_test(monkeypatch, tmp_path, cv_server, function, **paramet
     monkeypatch.setattr(loader, "get_test_class", lambda name: _test_class(function), raising=False)
     executor.set_test_loader(loader)
     resolver = MCPTargetResolver(tmp_path, cv_server)
-    return await executor.execute_test(
-        ActionTestAction(name="t"), None, resolver, action_executor=SimpleNamespace(client=None)
-    )
+    machine = SimpleNamespace(client=None, simple_actions=SimpleNamespace(gui_executor=None))
+    return await executor.execute_test(ActionTestAction(name="t"), None, resolver, action_executor=machine)
 
 
 def _test_class(function):

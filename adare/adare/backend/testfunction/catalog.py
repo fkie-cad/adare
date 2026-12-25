@@ -3,8 +3,7 @@
 Built from the collection sources with ``ast`` — no database, no project and no
 import of the collections — so it is
 
-* complete: includes host-native collections (``visual``) that ``test sync``
-  deliberately keeps out of the database, and bundled collections not yet synced;
+* complete: includes bundled collections not yet synced;
 * exact: per-function annotation, default and required-ness, which the shared
   ``test_parameter`` table (unique by name across all functions) cannot hold.
 
@@ -483,29 +482,22 @@ def _fingerprint(files: list[tuple[Path, bool]]) -> tuple:
 def load_catalog(sources: list[tuple[Path, bool]] | None = None) -> list[CatalogEntry]:
     """All testfunctions from ``sources`` (default: installed + bundled), deduplicated by dotnotation.
 
-    A host-native collection (``visual``) is never synced into the installed dir, so
-    its bundled copy is reported as installed: it is always available at run time.
-
     Cached per ``sources`` while the collection files' paths, mtimes and sizes are
     unchanged; each call still re-scans the directories (cheap) to check that.
     """
-    from adare.backend.testfunction.commands import testfunction_sync_all
-
-    always_available = testfunction_sync_all.__defaults__[0]
     resolved = tuple(
         (Path(root), installed) for root, installed in (sources if sources is not None else default_sources())
     )
     files = _collection_files(resolved)
     fingerprint = _fingerprint(files)
-    key = (resolved, tuple(always_available))
+    key = resolved
     cached = _CATALOG_CACHE.get(key)
     if cached is not None and cached[0] == fingerprint:
         return list(cached[1])
 
     seen: dict[str, CatalogEntry] = {}
     for path, installed in files:
-        available = installed or path.stem in always_available
-        for entry in parse_collection(path, available):
+        for entry in parse_collection(path, installed):
             if entry.dotnotation not in seen:
                 seen[entry.dotnotation] = entry
             else:

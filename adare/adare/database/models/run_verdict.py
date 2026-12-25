@@ -20,6 +20,12 @@ def test_key(test) -> TestKey | None:
     return (test.name, test.testfunction_id) if test is not None else None
 
 
+def tests_not_run(ran: Iterable[TestKey | None], expected_tests: Iterable[TestKey]) -> list[TestKey]:
+    """The declared tests without any event in the run."""
+    ran = set(ran)
+    return [key for key in expected_tests if key not in ran]
+
+
 def compute_result_status(
     tests: Iterable[tuple[bool | None, TestKey | None, str | None]], expected_tests: Iterable[TestKey]
 ) -> StatusEnum:
@@ -52,8 +58,7 @@ def compute_result_status(
     if saw_inconclusive:
         return StatusEnum.INCONCLUSIVE
 
-    ran = {key for _success, key, _status_id in tests}
-    if any(key not in ran for key in expected_tests):
+    if tests_not_run((key for _success, key, _status_id in tests), expected_tests):
         return StatusEnum.TEST_MISSING
 
     # All tests passed; surface WARNING distinctly (still a passing verdict).

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from adare.types.playbook import (
+    BACKGROUND_CAPTURE,
     CommandAction,
     PullAction,
     SaveTimestampAction,
@@ -35,6 +36,9 @@ class DataActionsMixin(_Host):
         self, action: CommandAction, parent_event_id: str = None, event_emitter=None
     ) -> ActionResult:
         """Execute command action."""
+        if action.background and action.capture:
+            # Validation refuses this in a playbook; actions built elsewhere (dev mode, database) end up here
+            return ActionResult(success=False, message=BACKGROUND_CAPTURE)
         try:
             # Get the command (variables already resolved)
             command = action.command
@@ -70,6 +74,7 @@ class DataActionsMixin(_Host):
                 shell=action.shell,
                 admin=action.admin,
                 websocket_timeout=websocket_timeout,
+                **({'background': True} if action.background else {}),
             )
 
             # Determine command success

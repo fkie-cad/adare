@@ -157,6 +157,7 @@ class WebService:
             Result[DownloadResult] with download status.
         """
         from adare.backend.experiment.commands import experiment_download
+        from adare.backend.experiment.exceptions import ExperimentAlreadyExistsError
         from adare.webappaccess.exceptions import (
             DownloadError,
             ExperimentWithNameAlreadyExistsError,
@@ -170,7 +171,13 @@ class WebService:
                 DownloadResult(downloaded=True, message=f"Experiment '{request.ulid}' downloaded successfully")
             )
 
-        except (NotLoggedInError, DownloadError, MissingDataError, ExperimentWithNameAlreadyExistsError) as e:
+        except (
+            NotLoggedInError,
+            DownloadError,
+            MissingDataError,
+            ExperimentAlreadyExistsError,
+            ExperimentWithNameAlreadyExistsError,
+        ) as e:
             log.error(f"Failed to download experiment: {e}")
             return Result.fail(
                 code="DownloadError",

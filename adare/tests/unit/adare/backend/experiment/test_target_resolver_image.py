@@ -178,11 +178,10 @@ def test_min_margin_validated():
         Target(image="x.png", min_margin=1.5)
 
 
-def test_min_margin_round_trips_through_the_database_json():
+def test_min_margin_and_offset_are_stored_with_the_target():
     from adare.database.api.playbook import PlaybookApi
 
     api = PlaybookApi.__new__(PlaybookApi)
-    target = Target(image="x.png", min_margin=0.07, offset=Offset(base="top-left"))
-    restored = api._json_to_target(api._target_to_json(target))
-    assert restored.min_margin == 0.07
-    assert restored.offset.base == "top-left"
+    stored = api._target_to_json(Target(image="x.png", min_margin=0.07, offset=Offset(base="top-left")))
+    assert stored["min_margin"] == 0.07
+    assert stored["offset"]["base"] == "top-left"

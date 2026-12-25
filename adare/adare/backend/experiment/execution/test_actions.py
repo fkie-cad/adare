@@ -46,6 +46,7 @@ class TestActionsExecutor:
         self.playbook = playbook
         self.test_loader = None
         self.host_test_executor = None
+        self._host_test_target: tuple = ()  # (resolver, client) of the machine host_test_executor works on
         self.guest_to_host_test_executor = None
         self.test_execution_mode: TestExecutionMode | None = None
         from adare.backend.experiment.negative_proof import EffectLedger
@@ -145,7 +146,9 @@ class TestActionsExecutor:
         """Route test to existing HostTestExecutor (for visual tests with execute_on_host=True)."""
         log.debug(f"Test Executor: Routing test '{action.name}' to host executor (execute_on_host)")
 
-        if not self.host_test_executor:
+        # Another `machine:` or a reconnect: the executor would go on taking screenshots of the old one
+        target = (target_resolver, getattr(action_executor, 'client', None))
+        if not self.host_test_executor or [*map(id, target)] != [*map(id, self._host_test_target)]:
             from adare.backend.experiment.host_test_executor import HostTestExecutor
 
             self.host_test_executor = HostTestExecutor(
@@ -156,6 +159,7 @@ class TestActionsExecutor:
                 experiment_dir=self.experiment_run_directory,
                 os_key=target_resolver.os_key,
             )
+            self._host_test_target = target
             log.debug("Test Executor: Created HostTestExecutor")
 
         test_instance = await self.test_loader.structure_host_test(action.name, resolved_test)

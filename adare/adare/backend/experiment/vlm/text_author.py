@@ -380,14 +380,23 @@ class TextAuthorDriver:
             if action is None:
                 continue
             if action.kind == A.DONE:
-                return self.agent._finish(True, 'authored (done)', summary=action.summary)
+                return self._finish_script('authored (done)', summary=action.summary)
             if action.kind == A.NOTE:
                 log.info('note: %s', action.describe)
                 continue
             status = await self._run_action(action, interactive=False)
             if status == 'quit':
                 return self.agent._finish(False, 'stopped')
-        return self.agent._finish(True, 'authored (end of script)')
+        return self._finish_script('authored (end of script)')
+
+    def _finish_script(self, reason: str, *, summary: str = '') -> AgentRunResult:
+        """A script is only a success if each of its steps was carried out (nobody was there to skip one)."""
+        undone = [step for step in self.agent._records if step.result_status in ('skipped', 'error')]
+        if undone:
+            steps = ', '.join(f'step {s.index} {s.action_kind} {s.describe!r} ({s.result_status})' for s in undone)
+            reason = f'{reason}, but {len(undone)} step(s) were not carried out: {steps}'
+            log.error(reason)
+        return self.agent._finish(not undone, reason, summary=summary)
 
     async def run_interactive(self) -> AgentRunResult:
         """REPL: read one step at a time, ground+preview+confirm, record."""

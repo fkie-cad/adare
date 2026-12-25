@@ -33,6 +33,15 @@ TIMEOUT_SECONDS = 10
 # (connect, read) seconds. A read timeout is the longest silence, not the whole transfer; a
 # commit on Gitea is slower than an API lookup.
 TRANSFER_TIMEOUT = (TIMEOUT_SECONDS, 60)
+# The server only answers an upload once it has stored all of it: one more second per 5 MB.
+UPLOAD_BYTES_PER_SECOND = 5_000_000
+
+
+def upload_timeout(size: int) -> tuple[int, int]:
+    """(connect, read) seconds for a request that sends ``size`` bytes."""
+    connect, read = TRANSFER_TIMEOUT
+    return connect, read + size // UPLOAD_BYTES_PER_SECOND
+
 
 # ── OCR engine of the cv-server ──────────────────────────────────────────────
 # Default profile for new cv-servers: rapidocr + latin (pinned RapidOCR, PP-OCRv5

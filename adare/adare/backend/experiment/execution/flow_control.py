@@ -241,11 +241,17 @@ class FlowControlExecutor:
             context = self.execution_context
             own_names = ['index', 'total'] + ([item_var_name] if items is not None else [])
             outer_values = {name: context[name] for name in own_names if name in context}
+            # A playbook variable of the same name also sits in the registry, which wins over the
+            # context when a template is resolved: out of the way until the loop has ended.
+            registry = getattr(getattr(variable_resolver, 'variable_registry', None), 'variables', {})
+            outer_variables = {name: registry[name] for name in own_names if name in registry}
 
             # Execute loop iterations
             results = []
             try:
                 for i in range(iteration_count):
+                    for name in own_names:
+                        registry.pop(name, None)
                     context['index'] = i  # 0-based index
                     context['total'] = iteration_count
                     if items is not None:
@@ -335,7 +341,9 @@ class FlowControlExecutor:
             finally:
                 for name in own_names:
                     context.pop(name, None)
+                    registry.pop(name, None)
                 context.update(outer_values)
+                registry.update(outer_variables)
 
             log.info(f"Loop completed successfully: {iteration_count} iterations, {len(results)} total actions")
             return ActionResult(

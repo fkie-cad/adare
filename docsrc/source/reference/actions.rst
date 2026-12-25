@@ -90,7 +90,7 @@ Configure experiment-wide behavior:
      # Forensic features
      collect_system_info: true      # Capture VM system info (default: true)
      forensic_logging: true         # Generate YAML audit logs (default: true)
-     enable_filesystem_diff: true   # Auto snapshots at start/end (default: true)
+     enable_filesystem_diff: true   # Auto snapshots at start/end (default: false)
      export_disk_image: false       # Export overlay disk as merged raw image to
                                      # artifacts/disk/ (e.g. for Autopsy ingestion)
      capture_pcap: false            # Capture outside-world traffic (QEMU only) to

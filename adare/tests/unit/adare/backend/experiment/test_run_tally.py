@@ -8,6 +8,7 @@ never showed up in the numbers.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,8 @@ from adare.backend.experiment.run_tally import (
     build_tally,
     event_kind,
     load_event_rows,
+    summary_arguments,
+    tally_from_database,
 )
 from adarelib.constants import StatusEnum
 
@@ -695,3 +698,66 @@ class TestUnchangedEffects:
     def test_no_line_when_every_action_changed_the_screen(self):
         tally = build_tally(make_action('click', 'click', effect='changed'))
         assert "no screen change" not in TestSummaryLine._summary(tally, success=True)
+
+
+class TestDeclaredTestsThatDidNotRun:
+    """The banner and the stored verdict come to the same answer."""
+
+    @staticmethod
+    def _run(project_session, monkeypatch, *, ran, declared=('a', 'b')):
+        """A run whose playbook succeeded; ``ran`` maps test name to its status. -> (stored verdict, banner)"""
+        from contextlib import nullcontext
+        from itertools import count
+        from types import SimpleNamespace
+
+        from adare.database.models.project_models import AbstractTest, Experiment, ExperimentRun, TestEvent
+
+        tests = {name: AbstractTest(name=name, testfunction_id='F' * 26) for name in declared}
+        experiment = Experiment(name='exp', sha256='0' * 64, abstract_tests=list(tests.values()))
+        run = ExperimentRun(id=RUN, experiment=experiment)
+        project_session.add_all([experiment, run])
+        counter = count(1)
+        _add_action_event(project_session, counter, group_id='c', specific='command_complete', success=True)
+        for name, status in ran.items():
+            _add_test_event(
+                project_session, counter, group_id=name, specific='test_complete', success=True, status=status
+            )
+            project_session.flush()
+            event = project_session.query(TestEvent).filter_by(event_group_id=name).one()
+            event.abstract_test_id = tests[name].id
+        project_session.commit()
+        project_session.expire_all()
+
+        api = SimpleNamespace(_session=project_session)
+        monkeypatch.setattr('adare.database.api.experiment.ExperimentApi', lambda path: nullcontext(api))
+        tally = tally_from_database(Path('/p'), RUN)
+
+        from adare.backend.experiment.print import ExperimentFlowConsole
+
+        console = ExperimentFlowConsole(disable=True)
+        console.log_experiment_summary(ulid=RUN, **summary_arguments(tally, SimpleNamespace(success=True)))
+        verdict = project_session.get(ExperimentRun, RUN).result_status
+        return verdict, console.state.messages['EXPERIMENT_SUMMARY']['message']
+
+    def test_a_missing_test_is_no_success(self, project_session, monkeypatch):
+        verdict, banner = self._run(project_session, monkeypatch, ran={'a': StatusEnum.SUCCESS})
+        assert verdict == StatusEnum.TEST_MISSING
+        assert 'EXPERIMENT FAILED' in banner and 'SUCCESSFULLY' not in banner
+        assert '[bold yellow]1[/bold yellow] declared test(s) did not run: b' in banner
+
+    def test_no_test_ran_at_all(self, project_session, monkeypatch):
+        verdict, banner = self._run(project_session, monkeypatch, ran={})
+        assert verdict == StatusEnum.TEST_MISSING
+        assert 'EXPERIMENT FAILED' in banner
+        assert '[bold yellow]2[/bold yellow] declared test(s) did not run: a, b' in banner
+
+    def test_inconclusive_outranks_missing_in_both(self, project_session, monkeypatch):
+        verdict, banner = self._run(project_session, monkeypatch, ran={'a': StatusEnum.INCONCLUSIVE})
+        assert verdict == StatusEnum.INCONCLUSIVE
+        assert 'EXPERIMENT INCONCLUSIVE' in banner and 'did not run: b' in banner
+
+    def test_every_test_ran(self, project_session, monkeypatch):
+        ran = {'a': StatusEnum.SUCCESS, 'b': StatusEnum.WARNING}
+        verdict, banner = self._run(project_session, monkeypatch, ran=ran)
+        assert verdict == StatusEnum.WARNING
+        assert 'EXPERIMENT COMPLETED SUCCESSFULLY' in banner and 'did not run' not in banner

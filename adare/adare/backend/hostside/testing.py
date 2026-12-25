@@ -203,8 +203,7 @@ class HostsideTestExecutor(GuestToHostTestExecutor):
         """Pre-flight: tests an offline image cannot evaluate (so the run fails before boot, not after)."""
         issues = []
         # visual tests read the live screen; hostside tests run after the VM is shut down, with none.
-        # Recognised by name (a ``visual.exists`` does not resolve in the collection the way other
-        # functions do) so the message says why, not "unknown test type".
+        # ``visual.*`` is recognised by name, so the message says why even if ``visual`` is not installed.
         screen_tests = [
             t for t in playbook_tests if _is_screen_test(getattr(t, 'function', ''), testfunction_collection)
         ]
