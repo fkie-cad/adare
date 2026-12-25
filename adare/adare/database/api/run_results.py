@@ -18,7 +18,7 @@ from adare.database.models.project_models import (
     TestEvent,
     mapping_experiment_abstracttest,
 )
-from adare.database.models.run_verdict import compute_result_status
+from adare.database.models.run_verdict import TestKey, compute_result_status
 from adarelib.constants import StatusEnum
 
 # Ids per IN (...) clause, well below SQLite's bound-parameter limit.
@@ -39,27 +39,34 @@ def load_result_statuses(session: Session, runs: Iterable[ExperimentRun]) -> dic
     runs = list(runs)
     linked = [run for run in runs if run.experiment is not None]
 
-    tests_by_run: dict[str, list[tuple[bool | None, str | None, str | None]]] = defaultdict(list)
+    tests_by_run: dict[str, list[tuple[bool | None, TestKey | None, str | None]]] = defaultdict(list)
     for chunk in _chunks([str(run.id) for run in linked]):
         rows = (
-            session.query(TestEvent.experiment_run_id, TestEvent.success, TestEvent.abstract_test_id, Result.status_id)
+            session.query(
+                TestEvent.experiment_run_id,
+                TestEvent.success,
+                AbstractTest.name,
+                AbstractTest.testfunction_id,
+                Result.status_id,
+            )
             .select_from(TestEvent)
+            .outerjoin(AbstractTest, AbstractTest.id == TestEvent.abstract_test_id)
             .outerjoin(Result, Result.id == TestEvent.result_id)
             .filter(TestEvent.experiment_run_id.in_(chunk))
         )
-        for run_id, success, abstract_test_id, status_id in rows:
-            tests_by_run[run_id].append((success, abstract_test_id, status_id))
+        for run_id, success, name, testfunction_id, status_id in rows:
+            tests_by_run[run_id].append((success, (name, testfunction_id) if name is not None else None, status_id))
 
-    expected_by_experiment: dict[str, list[str]] = defaultdict(list)
+    expected_by_experiment: dict[str, list[TestKey]] = defaultdict(list)
     mapping = mapping_experiment_abstracttest.c
     for chunk in _chunks(list({str(run.experiment.id) for run in linked})):
         rows = (
-            session.query(mapping.experiment_id, AbstractTest.id)
+            session.query(mapping.experiment_id, AbstractTest.name, AbstractTest.testfunction_id)
             .join(AbstractTest, AbstractTest.id == mapping.abstracttest_id)
             .filter(mapping.experiment_id.in_(chunk))
         )
-        for experiment_id, test_id in rows:
-            expected_by_experiment[experiment_id].append(test_id)
+        for experiment_id, name, testfunction_id in rows:
+            expected_by_experiment[experiment_id].append((name, testfunction_id))
 
     statuses = {str(run.id): StatusEnum.ERROR for run in runs}
     for run in linked:

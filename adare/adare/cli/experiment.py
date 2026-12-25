@@ -754,30 +754,6 @@ def exec_experiment_replicate(arguments):
     exec_experiment_run(run_args)
 
 
-def exec_experiment_test(arguments):
-    """Run experiment tests (dry-run) using AdareAPI."""
-    project_directory = get_project_path(arguments)
-    experiment_name = resolve_experiment_path(arguments.experiment, project_directory)
-    environment_name = resolve_environment_path(arguments.environment, project_directory)
-
-    # Load experiment first
-    api = AdareAPI()
-    load_result = api.experiment.load(
-        ExperimentLoadRequest(project_path=project_directory, name=experiment_name, force=False, silent=True)
-    )
-
-    if not load_result.success:
-        handle_api_error(load_result)
-
-    # Run test
-    result = api.experiment.test(project_directory, experiment_name, environment_name)
-
-    if result.success:
-        print_success_message(title=f'Experiment "{experiment_name}" test completed successfully!')
-    else:
-        handle_api_error(result)
-
-
 def exec_experiment_clean(arguments):
     """Execute experiment clean command to remove fake runs using AdareAPI."""
     project_directory = get_project_path(arguments)

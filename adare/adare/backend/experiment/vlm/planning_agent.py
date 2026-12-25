@@ -37,7 +37,7 @@ from typing import Any
 from .actions import _extract_json_object
 from .agent import AgentRunResult, GuiAgent
 from .client import VLMClient
-from .exceptions import VLMError
+from .exceptions import AgentError, VLMError
 
 log = logging.getLogger(__name__)
 
@@ -233,8 +233,6 @@ class PlanningAgent:
         recorder = self.executor.recorder
         if recorder is None or start_png is None:
             return
-        from .exceptions import AgentError
-
         try:
             done_png = await self._screenshot_png()
             await asyncio.sleep(0.5)
@@ -344,6 +342,10 @@ class PlanningAgent:
 
             done_txt = '; '.join(s.text for s in plan.steps)
             return self._finish(True, 'all sub-goals verified', summary=done_txt)
+        except (AgentError, VLMError) as exc:
+            # No screenshot or no plan: keep what was recorded for the verified sub-goals
+            log.warning('Planning agent stopped: %s', exc)
+            return self._finish(False, str(exc))
         except asyncio.CancelledError:
             if self.executor._stop_requested:
                 return self._finish(False, 'interrupted by user')

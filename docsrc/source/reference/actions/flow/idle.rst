@@ -9,15 +9,9 @@ Usage Examples
 .. code-block:: yaml
 
    actions:
-     # Fixed delay
      - idle:
          duration: 2.5
          description: "Wait for application to load"
-
-     # Variable delay
-     - idle:
-         duration: "{{ load_time }}"
-         description: "Wait for configurable load time"
 
 Parameters
 ----------
@@ -39,7 +33,6 @@ Parameters
 Notes
 -----
 
-- Duration supports variable substitution
 - Useful for waiting on UI rendering, network operations, or system processes
 - For conditional waiting, use ``wait_until`` instead
 

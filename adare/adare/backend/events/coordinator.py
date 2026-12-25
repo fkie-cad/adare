@@ -3,55 +3,88 @@ import queue
 import threading
 import time
 
+from adare.backend.events.pubsub import wait_until_processed
 from adare.types.stages import Stage
 
 log = logging.getLogger(__name__)
+
+# Last item of the queue: the worker ends once it has handled everything before it.
+_STOP = object()
 
 
 class StageEventCoordinator:
     """
     Thread-safe coordinator for stage events that prevents duplicate messages
     and ensures proper parent-child stage relationship handling.
+
+    One coordinator serves every run of the process (the web API can run several at
+    once). Each start names its user, usually the run ULID; the worker ends with the
+    last user, and what is remembered about stages is kept per run.
     """
 
     def __init__(self):
         self._event_queue = queue.Queue()
-        self._active_stages: dict[str, str] = {}  # stage_name -> stage_id mapping
+        self._active_stages: dict[tuple[str, str], str] = {}  # (run ulid, stage_name) -> stage_id mapping
         self._stage_hierarchy: dict[str, str] = {}  # child_stage_id -> parent_stage_id
-        self._processed_events: set[str] = set()  # event deduplication
+        self._processed_events: set[tuple[str, str]] = set()  # (run ulid, event key), for deduplication
+        self._users: set[str] = set()
         self._lock = threading.RLock()  # Use RLock for nested locking
         self._worker_thread: threading.Thread | None = None
-        self._stop_event = threading.Event()
         self._started = False
 
-    def start(self):
-        """Start the event coordinator worker thread."""
+    def start(self, user: str = 'default'):
+        """Start the event coordinator worker thread, or join it if it runs for another user."""
         with self._lock:
+            self._users.add(user)
             if self._started:
-                log.warning("StageEventCoordinator already started")
+                log.debug(f"StageEventCoordinator already started, now also used by {user}")
                 return
 
-            self._stop_event.clear()
+            # A new queue: the worker of an earlier start may still be emptying the old one.
+            self._event_queue = queue.Queue()
             self._worker_thread = threading.Thread(
-                target=self._process_events, daemon=True, name="StageEventCoordinator"
+                target=self._process_events, args=(self._event_queue,), daemon=True, name="StageEventCoordinator"
             )
             self._worker_thread.start()
             self._started = True
             log.debug("StageEventCoordinator started")
 
-    def stop(self):
-        """Stop the event coordinator worker thread."""
+    def stop(self, user: str = 'default'):
+        """Stop for this user. The last one ends the worker thread, after it handled the queued events."""
         with self._lock:
             if not self._started:
                 return
-
-            self._stop_event.set()
-            if self._worker_thread and self._worker_thread.is_alive():
-                self._worker_thread.join(timeout=5.0)
-                if self._worker_thread.is_alive():
-                    log.warning("StageEventCoordinator worker thread did not stop gracefully")
+            self._users.discard(user)
+            self._forget_run(user)
+            if self._users:
+                log.debug(f"StageEventCoordinator keeps running for {len(self._users)} other user(s)")
+                return
             self._started = False
-            log.debug("StageEventCoordinator stopped")
+            worker = self._worker_thread
+            self._event_queue.put(_STOP)
+
+        # Not under the lock: the worker takes it for every stage event it still has to handle.
+        if worker is not None:
+            worker.join(timeout=5.0)
+            if worker.is_alive():
+                log.warning("StageEventCoordinator worker thread did not stop gracefully")
+        with self._lock:
+            if not self._started:
+                self.clear_state()
+        log.debug("StageEventCoordinator stopped")
+
+    def _forget_run(self, ulid: str):
+        self._active_stages = {key: value for key, value in self._active_stages.items() if key[0] != ulid}
+        self._processed_events = {key for key in self._processed_events if key[0] != ulid}
+
+    def _enqueue(self, event_data: dict, description: str):
+        # Checked and queued under the lock, so nothing lands behind the _STOP of stop().
+        with self._lock:
+            if not self._started:
+                log.warning(f"StageEventCoordinator not started, dropping event: {description}")
+                return
+            self._event_queue.put(event_data)
+        log.debug(f"Queued event: {description}")
 
     def emit_stage_event(self, ulid: str, stage: Stage, stage_id: str):
         """
@@ -62,34 +95,20 @@ class StageEventCoordinator:
             stage: Stage instance
             stage_id: Unique stage identifier
         """
-        if not self._started:
-            log.warning("StageEventCoordinator not started, dropping event")
-            return
-
         event_data = {'type': 'stage', 'ulid': ulid, 'stage': stage, 'stage_id': stage_id, 'timestamp': time.time()}
-
-        try:
-            self._event_queue.put(event_data, timeout=1.0)
-            log.debug(f"Queued stage event: {stage.name} ({stage_id})")
-        except queue.Full:
-            log.error(f"Stage event queue full, dropping event: {stage.name}")
+        self._enqueue(event_data, f"{stage.name} ({stage_id})")
 
     def wait_for_queue_drain(self, timeout: float = 0.1) -> bool:
         """
-        Wait for the event queue to drain (become empty).
+        Wait until every queued event has been published.
 
         Args:
             timeout: Maximum time to wait in seconds
 
         Returns:
-            True if queue is empty, False if timeout reached
+            True if every event was published, False if timeout reached
         """
-        import time
-
-        start_time = time.time()
-        while not self._event_queue.empty() and (time.time() - start_time) < timeout:
-            time.sleep(0.001)  # 1ms check interval
-        return self._event_queue.empty()
+        return wait_until_processed(self._event_queue, time.monotonic() + timeout)
 
     def emit_action_event(self, ulid: str, action_event, action_id: str):
         """
@@ -100,10 +119,6 @@ class StageEventCoordinator:
             action_event: ActionEvent instance
             action_id: Unique action identifier
         """
-        if not self._started:
-            log.warning("StageEventCoordinator not started, dropping action event")
-            return
-
         event_data = {
             'type': 'action',
             'ulid': ulid,
@@ -111,36 +126,25 @@ class StageEventCoordinator:
             'action_id': action_id,
             'timestamp': time.time(),
         }
+        self._enqueue(event_data, f"{action_event.action_type} ({action_id})")
 
-        try:
-            self._event_queue.put(event_data, timeout=1.0)
-            log.debug(f"Queued action event: {action_event.action_type} ({action_id})")
-        except queue.Full:
-            log.error(f"Action event queue full, dropping event: {action_event.action_type}")
-
-    def _process_events(self):
+    def _process_events(self, events: queue.Queue):
         """Single-threaded event processor that handles deduplication and ordering."""
         from adare.backend.events.pubsub import publish
 
         log.debug("StageEventCoordinator worker thread started")
-        log.info("Event coordinator optimized for 10x faster UI responsiveness (timeout: 100ms->10ms)")
-
-        while not self._stop_event.is_set():
+        while (event := events.get()) is not _STOP:
             try:
-                # Get event with timeout to allow checking stop event
-                # Reduced timeout from 0.1s to 0.005s (5ms) for even better UI responsiveness
-                event = self._event_queue.get(timeout=0.005)
-
                 if event['type'] == 'stage':
                     if self._should_process_event(event):
                         self._publish_stage_event(event, publish)
                 elif event['type'] == 'action':
                     self._publish_action_event(event, publish)
-
-            except queue.Empty:
-                continue
             except Exception as e:
                 log.error(f"Error processing stage event: {e}", exc_info=True)
+            finally:
+                events.task_done()
+        events.task_done()
 
         log.debug("StageEventCoordinator worker thread stopped")
 
@@ -154,6 +158,7 @@ class StageEventCoordinator:
         Returns:
             True if event should be processed, False otherwise
         """
+        ulid = event['ulid']
         stage = event['stage']
         stage_id = event['stage_id']
         stage_name = stage.name
@@ -163,17 +168,17 @@ class StageEventCoordinator:
             is_start_event = stage.start_time and not stage.end_time
             is_end_event = stage.end_time is not None
             event_type = "start" if is_start_event else "end"
-            event_key = f"{stage_name}:{stage_id}:{event_type}"
+            event_key = (ulid, f"{stage_name}:{stage_id}:{event_type}")
 
             # Check for duplicate events
             if event_key in self._processed_events:
-                log.debug(f"Skipping duplicate event: {event_key}")
+                log.debug(f"Skipping duplicate event: {event_key[1]}")
                 return False
 
             # For parent stages, check if we already have an active instance
             is_parent_stage = not (hasattr(stage, 'parent') and stage.parent)
             if is_parent_stage and is_start_event:
-                existing_stage_id = self._active_stages.get(stage_name)
+                existing_stage_id = self._active_stages.get((ulid, stage_name))
                 if existing_stage_id and existing_stage_id != stage_id:
                     log.debug(f"Skipping duplicate parent stage start: {stage_name}")
                     return False
@@ -183,10 +188,10 @@ class StageEventCoordinator:
 
             # Update active stages tracking
             if is_start_event:
-                self._active_stages[stage_name] = stage_id
+                self._active_stages[ulid, stage_name] = stage_id
                 log.debug(f"Started tracking stage: {stage_name} ({stage_id})")
             elif is_end_event:
-                removed_id = self._active_stages.pop(stage_name, None)
+                removed_id = self._active_stages.pop((ulid, stage_name), None)
                 if removed_id:
                     log.debug(f"Stopped tracking stage: {stage_name} ({removed_id})")
 
@@ -254,7 +259,7 @@ class StageEventCoordinator:
         except Exception as e:
             log.error(f"Failed to publish action event: {e}", exc_info=True)
 
-    def get_active_stages(self) -> dict[str, str]:
+    def get_active_stages(self) -> dict[tuple[str, str], str]:
         """Get currently active stages (for debugging)."""
         with self._lock:
             return self._active_stages.copy()
@@ -283,17 +288,11 @@ def get_stage_coordinator() -> StageEventCoordinator:
         return _stage_coordinator
 
 
-def start_stage_coordinator():
-    """Start the global stage event coordinator."""
-    coordinator = get_stage_coordinator()
-    coordinator.start()
+def start_stage_coordinator(user: str = 'default'):
+    """Start the global stage event coordinator for ``user`` (a run ULID)."""
+    get_stage_coordinator().start(user)
 
 
-def stop_stage_coordinator():
-    """Stop the global stage event coordinator."""
-    global _stage_coordinator
-
-    with _coordinator_lock:
-        if _stage_coordinator:
-            _stage_coordinator.stop()
-            _stage_coordinator = None
+def stop_stage_coordinator(user: str = 'default'):
+    """Stop the global stage event coordinator for ``user``; it keeps running for the others."""
+    get_stage_coordinator().stop(user)

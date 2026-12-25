@@ -246,6 +246,35 @@ class TestPartialFailure:
         assert tally.all_passed is False
         assert tally.loops[0].fully_iterated is False
 
+    @staticmethod
+    def stopped_loop(**loop):
+        rows = make_action('loop_0', 'loop', loop_iterations_planned=10, loop_iterations_completed=2, **loop)
+        rows += make_action('stop_0', 'stop', parent='loop_0', stopped_execution=True)
+        return rows
+
+    def test_a_loop_that_was_stopped_on_purpose_passes(self):
+        tally = build_tally(self.stopped_loop())
+        assert tally.all_passed is True
+        assert tally.loops[0].stopped is True
+        assert (tally.iterations_completed, tally.iterations_planned) == (2, 10)
+
+    def test_a_failed_loop_is_not_excused_by_a_stop(self):
+        tally = build_tally(self.stopped_loop(success=False))
+        assert tally.loops[0].stopped is False
+        assert tally.all_passed is False
+
+    def test_a_stop_whose_condition_was_not_met_excuses_nothing(self):
+        rows = make_action('loop_0', 'loop', loop_iterations_planned=10, loop_iterations_completed=2)
+        rows += make_action('stop_0', 'stop', parent='loop_0')
+        assert build_tally(rows).all_passed is False
+
+    def test_a_loop_that_finished_before_the_stop_is_not_called_stopped(self):
+        rows = make_action('loop_0', 'loop', loop_iterations_planned=2, loop_iterations_completed=2)
+        rows += make_action('stop_0', 'stop', stopped_execution=True)
+        tally = build_tally(rows)
+        assert tally.loops[0].stopped is False
+        assert tally.all_passed is True
+
     def test_started_but_never_completed_counts_against_the_run(self):
         rows = make_action('c0', 'command')
         rows += make_action('c1', 'command', complete=False)

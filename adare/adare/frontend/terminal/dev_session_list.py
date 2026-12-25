@@ -1,10 +1,15 @@
+from __future__ import annotations
+
 # external imports
 # internal imports
 import logging
+from typing import TYPE_CHECKING
 
-import pandas as pd
 from rich.panel import Panel
 from rich.table import Table
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 log = logging.getLogger(__name__)
 

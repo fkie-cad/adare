@@ -11,6 +11,14 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 
+def _checked(screenshot: dict[str, Any]) -> dict[str, Any]:
+    """The screenshot, unless the agent answered with an error instead of an image."""
+    if not isinstance(screenshot, dict) or 'image' not in screenshot:
+        message = screenshot.get('message') if isinstance(screenshot, dict) else screenshot
+        raise RuntimeError(message or 'the agent returned no image')
+    return screenshot
+
+
 class ScreenshotService:
     """
     Screenshot service using WebSocket communication with VM.
@@ -28,6 +36,11 @@ class ScreenshotService:
             websocket_client: WebSocket client connected to adarevm
         """
         self.client = websocket_client
+
+    async def _window_screenshots(self, window: str) -> list[dict[str, Any]]:
+        answer = await self.client.screenshot_window(window)
+        # The agent answers with a list, or with one error dict
+        return [_checked(shot) for shot in (answer if isinstance(answer, list) else [answer])]
 
     async def take(self, window: str | None = None) -> dict[str, Any]:
         """
@@ -51,7 +64,7 @@ class ScreenshotService:
         try:
             if window:
                 log.debug(f"Screenshot Service: Capturing window '{window}'")
-                screenshots = await self.client.take_window_screenshots(window)
+                screenshots = await self._window_screenshots(window)
 
                 if not screenshots:
                     raise ValueError(f"Window not found: {window}")
@@ -63,7 +76,7 @@ class ScreenshotService:
                 )
                 return screenshot
             log.debug("Screenshot Service: Capturing full screen")
-            screenshot = await self.client.take_screenshot()
+            screenshot = _checked(await self.client.screenshot())
             log.debug("Screenshot Service: Full screen captured")
             return screenshot
 
@@ -102,7 +115,7 @@ class ScreenshotService:
             log.debug(f"Screenshot Service: Capturing region ({x}, {y}, {width}x{height})")
 
             # Use WebSocket client's screenshot with region parameters
-            screenshot = await self.client.take_screenshot(x=x, y=y, width=width, height=height)
+            screenshot = _checked(await self.client.screenshot(x=x, y=y, width=width, height=height))
 
             log.debug(
                 f"Screenshot Service: Region captured at offset ({screenshot.get('offset', {}).get('x', 0)}, {screenshot.get('offset', {}).get('y', 0)})"
@@ -128,7 +141,7 @@ class ScreenshotService:
         """
         try:
             log.debug(f"Screenshot Service: Capturing all windows matching '{window_pattern}'")
-            screenshots = await self.client.take_window_screenshots(window_pattern)
+            screenshots = await self._window_screenshots(window_pattern)
 
             if not screenshots:
                 log.warning(f"Screenshot Service: No windows found matching '{window_pattern}'")

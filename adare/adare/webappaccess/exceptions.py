@@ -37,11 +37,6 @@ class MissingDataError(LoggedErrorException):
         super().__init__(log, message, possible_solutions)
 
 
-class ExperimentPublishFailedError(LoggedErrorException):
-    def __init__(self, log, message: str, possible_solutions: list = None):
-        super().__init__(log, message, possible_solutions)
-
-
 class ExperimentNotFoundError(LoggedErrorException):
     """
     Exception for experiment not found on server

@@ -20,6 +20,7 @@ The docstring still carries the summary, "Use for:" and the ``Args:`` of each fu
 import logging
 import re
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -136,11 +137,27 @@ class Library:
 # ---------------------------------------------------------------------------
 
 
-def _yaml_loader():
-    """The playbook loader, so examples may use ``!re`` / ``!timestamp`` like a real playbook."""
+@cache
+def _yaml_loader() -> type[yaml.SafeLoader]:
+    """The playbook loader, so examples may use ``!re`` / ``!timestamp`` like a real playbook.
+
+    Its tags are put on libyaml's parser, which is several times faster than the pure Python
+    one; a listing reads every contract file. Falls back when PyYAML was built without libyaml.
+    """
     from adarelib.testset.yaml.customloader import get_custom_loader
 
-    return get_custom_loader()
+    loader = get_custom_loader()
+    if not hasattr(yaml, 'CSafeLoader'):
+        return loader
+    return type(
+        'ContractLoader',
+        (yaml.CSafeLoader,),
+        {
+            'yaml_constructors': loader.yaml_constructors,
+            'yaml_multi_constructors': loader.yaml_multi_constructors,
+            'yaml_implicit_resolvers': loader.yaml_implicit_resolvers,
+        },
+    )
 
 
 def _strings(value: Any, where: str) -> tuple[str, ...]:
@@ -196,7 +213,7 @@ def _display(node: yaml.Node) -> Any:
         return {k.value: _display(v) for k, v in node.value}
     if isinstance(node, yaml.SequenceNode):
         return [_display(v) for v in node.value]
-    return yaml.safe_load(yaml.serialize(node))
+    return yaml.SafeLoader('').construct_object(node, deep=True)
 
 
 def _example(item: Any, where: str, node: yaml.Node | None = None) -> Example:

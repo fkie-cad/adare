@@ -339,40 +339,6 @@ class SnapshotManager:
 # Convenience functions for direct use
 
 
-def check_snapshot_exists_by_uuid(vbox_uuid: str, snapshot_name: str) -> bool:
-    """
-    Direct function to check if snapshot exists using UUID and name.
-
-    Args:
-        vbox_uuid: VirtualBox VM UUID
-        snapshot_name: Snapshot name to check
-
-    Returns:
-        True if snapshot exists
-    """
-    # Get VM name from UUID
-    vm_name = VirtualBoxVM.get_vm_name_by_uuid(vbox_uuid)
-    if not vm_name:
-        return False
-
-    # Create VirtualBox VM instance and check snapshot (no credentials needed for snapshot check)
-    manager = VirtualBoxManager()
-    vbox_vm = VirtualBoxVM(
-        vm_name=vm_name,
-        guest_os="",
-        manager=manager,
-        username="dummy",
-        password="dummy",
-        executables=manager.executables,
-    )
-
-    try:
-        return vbox_vm.snapshot_exists(snapshot_name)
-    except (VMNotFoundException, OSError) as e:
-        log.debug(f"Error checking snapshot '{snapshot_name}' for UUID {vbox_uuid}: {e}")
-        return False
-
-
 # Instance-aware convenience functions
 
 

@@ -120,39 +120,14 @@ class EventDbApi(ExperimentApi):
     def __init__(self, project_path: Path = None, experiment_run_ulid: str = None):
         if project_path is None and experiment_run_ulid is not None:
             # Try to find project path from experiment run ULID
-            project_path = self._find_project_path_by_run_ulid(experiment_run_ulid)
+            from adare.backend.experiment.database import find_project_path_by_run_ulid
+
+            project_path = find_project_path_by_run_ulid(experiment_run_ulid)
             if project_path is None:
                 raise ValueError(f"Cannot find project for experiment run {experiment_run_ulid}")
         elif project_path is None:
             raise ValueError("Either project_path or experiment_run_ulid is required for EventDbApi")
         super().__init__(project_path)
-
-    def _find_project_path_by_run_ulid(self, experiment_run_ulid: str) -> Path | None:
-        """
-        Find project path by looking up experiment run ULID across all project databases.
-        """
-        from adare.backend.project.database import get_all_projects
-        from adare.database.api.experiment import ExperimentApi
-        from adare.database.models.project_models import ExperimentRun
-
-        projects = get_all_projects()
-        log.debug(f"Searching for experiment run {experiment_run_ulid} across {len(projects)} projects")
-
-        for project_dict in projects:
-            try:
-                project_path = Path(project_dict['path'])
-                log.debug(f"Checking project: {project_path}")
-                with ExperimentApi(project_path) as api:
-                    run = api._session.query(ExperimentRun).filter_by(id=experiment_run_ulid).first()
-                    if run:
-                        log.debug(f"Found experiment run {experiment_run_ulid} in project {project_path}")
-                        return project_path
-            except (SQLAlchemyError, OSError, KeyError) as e:
-                log.debug(f"Error checking project {project_dict.get('path', 'unknown')}: {e}")
-                continue
-
-        log.error(f"Could not find project containing experiment run {experiment_run_ulid}")
-        return None
 
     def get_or_create_test_result(self, test_result_data: dict):
         # Handle status enum conversion for relationship filtering

@@ -202,31 +202,26 @@ def _display_loop(action_data: dict, is_complete: bool) -> str:
 
 
 def _display_stop(action_data: dict, is_complete: bool) -> str:
-    if is_complete:
-        should_stop = action_data.get('should_stop', False)
-        variable = action_data.get('variable')
-        if should_stop:
-            if variable:
-                return f"stop condition met (variable: {variable}) - execution halted"
-            return "unconditional stop - execution halted"
-        if variable:
-            return f"stop condition not met (variable: {variable}) - continuing"
-        return "stop action - continuing"
-    return "evaluating stop condition"
+    if not is_complete:
+        return "evaluating stop condition"
+    condition_met = action_data.get('condition_met')
+    if action_data.get('stopped_execution'):
+        return "stop condition met - execution halted" if condition_met else "unconditional stop - execution halted"
+    if condition_met is False:
+        return "stop condition not met - continuing"
+    return "stop action - continuing"
 
 
 def _display_continue(action_data: dict, is_complete: bool) -> str:
-    if is_complete:
-        should_continue = action_data.get('should_continue', False)
-        variable = action_data.get('variable')
-        if should_continue:
-            if variable:
-                return f"continue condition met (variable: {variable}) - skipping remaining actions"
-            return "unconditional continue - skipping remaining actions"
-        if variable:
-            return f"continue condition not met (variable: {variable}) - proceeding normally"
-        return "continue action - proceeding normally"
-    return "evaluating continue condition"
+    if not is_complete:
+        return "evaluating continue condition"
+    condition_met = action_data.get('condition_met')
+    if action_data.get('skipped_remaining'):
+        reason = "continue condition met" if condition_met else "unconditional continue"
+        return f"{reason} - skipping remaining actions"
+    if condition_met is False:
+        return "continue condition not met - proceeding normally"
+    return "continue action - proceeding normally"
 
 
 def _display_snapshot_filesystem(action_data: dict, is_complete: bool) -> str:

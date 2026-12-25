@@ -7,9 +7,11 @@ import cv2
 import numpy as np
 from sklearn.cluster import DBSCAN
 
+from .canny_debug import save_canny_debug_images
 from .constants import CVConstants
 from .exceptions import HomographyCalculationError, ImageDecodingError
-from .image_processing import FeatureMatchingResult, HomographyCalculator, ImageDecoder, non_maximum_suppression
+from .image_processing import FeatureMatchingResult, HomographyCalculator, ImageDecoder
+from .scale_search import ScalePeaks, best_matches, scaled_size, search_scales
 
 log = logging.getLogger(__name__)
 
@@ -514,159 +516,31 @@ class CannyEdgeMatcher:
                 f"from {min_scale}x to {max_scale}x (fine: {scale_step_fine}, coarse: {scale_step_coarse})"
             )
 
-            # Multi-scale template matching - collect ALL matches above threshold
-            all_matches = []  # List of {location, similarity, scale, size}
-            best_scale_found = 1.0  # Track best scale for debug visualization
-            early_termination_occurred = False  # Track early termination
-
-            for scale in scales:
-                # Calculate scaled dimensions
-                new_w = int(icon_w * scale)
-                new_h = int(icon_h * scale)
-
-                # Skip if scaled icon is too small
-                if new_w < min_icon_size or new_h < min_icon_size:
-                    log.info(
-                        f"Skipping scale {scale:.2f}x - icon would be {new_w}x{new_h} "
-                        f"(below minimum {min_icon_size}x{min_icon_size})"
-                    )
-                    continue
-
-                # Skip if resized icon is larger than screenshot
-                if new_h > screenshot_h or new_w > screenshot_w:
-                    log.info(
-                        f"Skipping scale {scale:.2f}x - icon would be {new_w}x{new_h}, "
-                        f"screenshot is {screenshot_w}x{screenshot_h}"
-                    )
-                    continue
-
-                # Resize icon edges
-                resized_icon_edges = cv2.resize(icon_edges, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
-
+            def match_scale(scale: float) -> ScalePeaks | None:
+                size = scaled_size(icon_edges.shape, scale, screenshot_edges.shape, min_icon_size)
+                if size is None:
+                    return None
+                resized_icon_edges = cv2.resize(icon_edges, size, interpolation=cv2.INTER_LINEAR)
                 # Re-threshold to ensure binary edge map after resize
                 _, resized_icon_edges = cv2.threshold(resized_icon_edges, 128, 255, cv2.THRESH_BINARY)
-
-                # Template matching on edge maps
                 result = cv2.matchTemplate(screenshot_edges, resized_icon_edges, cv2.TM_CCOEFF_NORMED)
+                return ScalePeaks.of(result, fallback_threshold, scale, size)
 
-                # Find ALL locations where similarity >= fallback_threshold
-                match_locations = np.where(result >= fallback_threshold)
+            matches, exact_scale = search_scales(match_scale, scales, "Canny edge")
+            found = best_matches(matches, "canny_edge", "Stage 0 (Canny edge)", threshold, fallback_threshold)
 
-                # Check for valid matches at this scale
-                if len(match_locations[0]) > 0:
-                    for y_idx, x_idx in zip(match_locations[0], match_locations[1]):
-                        similarity = result[y_idx, x_idx]
-
-                        # Validate results (check for inf/nan)
-                        if np.isinf(similarity) or np.isnan(similarity):
-                            continue
-
-                        # Calculate center coordinates in original screenshot space
-                        # (y_idx, x_idx) is top-left in result matrix
-                        center_x = int(x_idx + new_w // 2)
-                        center_y = int(y_idx + new_h // 2)
-
-                        all_matches.append(
-                            {
-                                'location': (center_x, center_y),
-                                'similarity': float(similarity),
-                                'scale': scale,
-                                'size': (new_w, new_h),  # Size in screenshot coordinates
-                            }
-                        )
-
-                        log.info(
-                            f"Canny edge match at scale {scale:.2f}x ({new_w}x{new_h} pix.): "
-                            f"similarity {similarity:.3f} at ({center_x}, {center_y})"
-                        )
-
-                # Early termination only for EXACT matches (>0.95)
-                best_in_scale = np.max(result) if result.size > 0 else -1
-                if best_in_scale > 0.95:
-                    best_scale_found = scale  # Track scale for debug
-                    early_termination_occurred = True
-                    log.info(f"Early termination at scale {scale:.2f}x - found exact match ({best_in_scale:.3f})")
-                    break
-
-            if not all_matches:
-                log.info(
-                    f"Stage 0 (Canny edge) - no matches above fallback threshold "
-                    f"{fallback_threshold}, continuing to Stage 1"
-                )
-                return FeatureMatchingResult([], [], "canny_edge")
-
-            # Apply NMS to remove overlapping duplicates
-            locations = [m['location'] for m in all_matches]
-            similarities = [m['similarity'] for m in all_matches]
-            sizes = [m['size'] for m in all_matches]
-            scales = [m['scale'] for m in all_matches]
-
-            # Create lookup dict for scales/sizes by location
-            match_metadata = {loc: {'scale': scale, 'size': size} for loc, scale, size in zip(locations, scales, sizes)}
-
-            filtered_locations, filtered_similarities = non_maximum_suppression(
-                locations, similarities, sizes, overlap_threshold=CVConstants.NMS_OVERLAP_THRESHOLD
-            )
-
-            if not filtered_locations:
-                log.info("Stage 0 (Canny edge) - all matches suppressed by NMS")
-                return FeatureMatchingResult([], [], "canny_edge")
-
-            # Retrieve scales and sizes for filtered locations
-            filtered_scales = [match_metadata[loc]['scale'] for loc in filtered_locations]
-            filtered_sizes = [match_metadata[loc]['size'] for loc in filtered_locations]
-
-            # Sort by similarity (descending) and return
-            sorted_matches = sorted(
-                zip(filtered_locations, filtered_similarities, filtered_scales, filtered_sizes),
-                key=lambda x: x[1],
-                reverse=True,
-            )
-
-            final_locations = [m[0] for m in sorted_matches]
-            final_similarities = [m[1] for m in sorted_matches]
-            final_scales = [m[2] for m in sorted_matches]
-            final_sizes = [m[3] for m in sorted_matches]
-
-            # Track best scale for debug (find scale of best match)
-            if not early_termination_occurred and all_matches:
-                # Find the match with highest similarity in all_matches
-                best_match = max(all_matches, key=lambda m: m['similarity'])
-                best_scale_found = best_match['scale']
-
-            # Determine success level
-            best_similarity = final_similarities[0]
-            if best_similarity >= threshold:
-                log.info(
-                    f"Stage 0 (Canny edge) found {len(final_locations)} matches "
-                    f"(best: {best_similarity:.3f} >= threshold {threshold})"
-                )
-            else:
-                log.info(
-                    f"Stage 0 (Canny edge) found {len(final_locations)} matches "
-                    f"(best: {best_similarity:.3f} >= fallback {fallback_threshold})"
-                )
-
-            # Save debug visualizations if enabled
-            if CannyEdgeMatcher._debug_output_dir:
-                from datetime import datetime
-
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-                CannyEdgeMatcher._save_debug_images(
+            if found.success and CannyEdgeMatcher._debug_output_dir:
+                save_canny_debug_images(
+                    CannyEdgeMatcher._debug_output_dir,
                     screenshot_edges=screenshot_edges,
                     icon_edges=icon_edges,
-                    final_locations=final_locations,
-                    final_similarities=final_similarities,
+                    found=found,
                     screenshot_bgr=screenshot_img,
                     icon_bgr=icon_img,
-                    best_scale=best_scale_found,
-                    timestamp=timestamp,
-                    early_termination=early_termination_occurred,
+                    best_scale=exact_scale or max(matches, key=lambda m: m.similarity).scale,
+                    early_termination=exact_scale is not None,
                 )
-
-            return FeatureMatchingResult(
-                final_locations, final_similarities, "canny_edge", scales=final_scales, sizes=final_sizes
-            )
+            return found
 
         except Exception as e:
             log.warning(f"Canny edge matching failed with error: {str(e)}")
@@ -699,146 +573,6 @@ class CannyEdgeMatcher:
         edges = cv2.Canny(image_gray, lower, upper)
 
         return edges
-
-    @classmethod
-    def _save_debug_images(
-        cls,
-        screenshot_edges: np.ndarray,
-        icon_edges: np.ndarray,
-        final_locations: list[tuple[int, int]],
-        final_similarities: list[float],
-        screenshot_bgr: np.ndarray,
-        icon_bgr: np.ndarray,
-        best_scale: float,
-        timestamp: str,
-        early_termination: bool,
-    ) -> None:
-        """Save Canny edge debug visualizations if debug dir is set.
-
-        Saves 5 images:
-        1. Screenshot edges (grayscale)
-        2. Icon edges (grayscale)
-        3. Screenshot with match boxes (BGR with annotations)
-        4. Side-by-side comparison (edges | original)
-        5. Icon at best scale with edges overlay
-
-        Args:
-            screenshot_edges: Edge map of screenshot
-            icon_edges: Edge map of icon template
-            final_locations: List of (x, y) match centers
-            final_similarities: List of similarity scores
-            screenshot_bgr: Original screenshot (BGR)
-            icon_bgr: Original icon (BGR)
-            best_scale: Scale that produced best match
-            timestamp: Timestamp string for filenames
-            early_termination: Whether early termination was triggered
-        """
-        if not cls._debug_output_dir:
-            return
-
-        try:
-            from .constants import DebugConstants
-
-            # Ensure output directory exists
-            output_dir = Path(cls._debug_output_dir)
-            output_dir.mkdir(parents=True, exist_ok=True)
-
-            # 1. Save screenshot edges (grayscale)
-            screenshot_edges_path = output_dir / f"canny_edges_screenshot_{timestamp}.png"
-            cv2.imwrite(str(screenshot_edges_path), screenshot_edges)
-            log.info(f"Saved screenshot edges to {screenshot_edges_path}")
-
-            # 2. Save icon edges (grayscale)
-            icon_edges_path = output_dir / f"canny_edges_icon_{timestamp}.png"
-            cv2.imwrite(str(icon_edges_path), icon_edges)
-            log.info(f"Saved icon edges to {icon_edges_path}")
-
-            # 3. Save screenshot with match boxes (annotated)
-            annotated = screenshot_bgr.copy()
-            icon_h, icon_w = icon_edges.shape
-
-            # Draw all matches
-            for i, (location, similarity) in enumerate(zip(final_locations, final_similarities)):
-                center_x, center_y = location
-
-                # Calculate box corners (scaled icon size)
-                scaled_w = int(icon_w * best_scale)
-                scaled_h = int(icon_h * best_scale)
-                x1 = int(center_x - scaled_w // 2)
-                y1 = int(center_y - scaled_h // 2)
-                x2 = int(center_x + scaled_w // 2)
-                y2 = int(center_y + scaled_h // 2)
-
-                # Draw green box
-                cv2.rectangle(
-                    annotated, (x1, y1), (x2, y2), DebugConstants.MATCH_BOX_COLOR, DebugConstants.MATCH_BOX_THICKNESS
-                )
-
-                # Draw similarity score above box
-                score_text = f"{similarity:.2f} @{best_scale:.1f}x"
-                cv2.putText(
-                    annotated,
-                    score_text,
-                    (x1, y1 - 5),
-                    DebugConstants.TEXT_FONT,
-                    DebugConstants.TEXT_SCALE,
-                    DebugConstants.TEXT_COLOR,
-                    DebugConstants.TEXT_THICKNESS,
-                )
-
-            # Add summary in top-left corner
-            summary_text = f"Stage 0: {len(final_locations)} matches found"
-            cv2.putText(
-                annotated, summary_text, (10, 30), DebugConstants.TEXT_FONT, 0.7, DebugConstants.SUMMARY_COLOR, 2
-            )
-
-            # Add early termination indicator if applicable
-            if early_termination:
-                cv2.putText(
-                    annotated, "EARLY TERM", (10, 60), DebugConstants.TEXT_FONT, 0.7, DebugConstants.EARLY_TERM_COLOR, 2
-                )
-
-            matches_path = output_dir / f"canny_matches_{timestamp}.png"
-            cv2.imwrite(str(matches_path), annotated)
-            log.info(f"Saved annotated matches to {matches_path}")
-
-            # 4. Save side-by-side comparison (edges | original)
-            # Convert edges to BGR for concatenation
-            screenshot_edges_bgr = cv2.cvtColor(screenshot_edges, cv2.COLOR_GRAY2BGR)
-            comparison = np.hstack([screenshot_edges_bgr, screenshot_bgr])
-
-            comparison_path = output_dir / f"canny_comparison_{timestamp}.png"
-            cv2.imwrite(str(comparison_path), comparison)
-            log.info(f"Saved edge comparison to {comparison_path}")
-
-            # 5. Save icon at best scale with edges overlay
-            # Scale icon to best match size
-            scaled_w = int(icon_w * best_scale)
-            scaled_h = int(icon_h * best_scale)
-
-            if scaled_w > 0 and scaled_h > 0:
-                # Resize icon
-                scaled_icon_bgr = cv2.resize(icon_bgr, (scaled_w, scaled_h), interpolation=cv2.INTER_LINEAR)
-
-                # Resize and re-threshold edges
-                scaled_icon_edges = cv2.resize(icon_edges, (scaled_w, scaled_h), interpolation=cv2.INTER_LINEAR)
-                _, scaled_icon_edges = cv2.threshold(scaled_icon_edges, 128, 255, cv2.THRESH_BINARY)
-
-                # Create overlay: green edges on original icon
-                overlay = scaled_icon_bgr.copy()
-                overlay[scaled_icon_edges > 0] = DebugConstants.MATCH_BOX_COLOR
-
-                # Blend: 70% original + 30% overlay
-                blended = cv2.addWeighted(scaled_icon_bgr, 0.7, overlay, 0.3, 0)
-
-                best_scale_path = output_dir / f"canny_best_scale_{timestamp}.png"
-                cv2.imwrite(str(best_scale_path), blended)
-                log.info(f"Saved best scale visualization to {best_scale_path}")
-
-            log.info(f"Canny edge debug output complete ({timestamp})")
-
-        except Exception as e:
-            log.warning(f"Failed to save Canny edge debug images: {e}")
 
 
 class MultiScaleTemplateMatcher:
@@ -906,11 +640,6 @@ class MultiScaleTemplateMatcher:
         screenshot_gray = cv2.cvtColor(screenshot_img, cv2.COLOR_BGR2GRAY)
         icon_gray = cv2.cvtColor(icon_img, cv2.COLOR_BGR2GRAY)
 
-        screenshot_h, screenshot_w = screenshot_gray.shape
-
-        # Collect ALL matches above threshold
-        all_matches = []  # List of {location, similarity, scale, size}
-
         # Generate non-uniform scale progression
         # Part 1: Fine steps for downscaling (0.1 to 1.0, step 0.1)
         scales_below_1 = np.round(np.arange(scale_range[0], 1.0, scale_step_fine), 2)
@@ -927,158 +656,31 @@ class MultiScaleTemplateMatcher:
         )
         log.info(f"Scale range: {all_scales[0]:.2f}x to {all_scales[-1]:.2f}x")
 
-        scales = all_scales
-
-        for scale in scales:
-            # Resize icon at current scale
-            h, w = icon_gray.shape
-            new_w = int(w * scale)
-            new_h = int(h * scale)
-
-            # Special case for 1.0x scale - always test original size
-            if scale == 1.0:
-                if new_w < min_icon_size or new_h < min_icon_size:
-                    log.warning(
-                        f"Icon at 1.0x scale ({new_w}x{new_h}) is below minimum "
-                        f"({min_icon_size}x{min_icon_size}), but testing anyway (original size)"
-                    )
-                # Skip size checks and proceed to template matching
-            # Skip if scaled icon is too small (< min_icon_size x min_icon_size)
-            elif new_w < min_icon_size or new_h < min_icon_size:
-                log.info(
-                    f"Skipping scale {scale:.2f}x - icon would be {new_w}x{new_h} "
-                    f"(below minimum {min_icon_size}x{min_icon_size})"
-                )
-                continue
-
-            # Skip if resized icon is larger than screenshot
-            if new_h > screenshot_h or new_w > screenshot_w:
-                log.info(
-                    f"Skipping scale {scale:.2f}x - icon would be {new_w}x{new_h}, "
-                    f"screenshot is {screenshot_w}x{screenshot_h}"
-                )
-                continue
-
-            resized_icon = cv2.resize(icon_gray, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
-
-            # Resize mask if present (proportional to icon scaling)
+        def match_scale(scale: float) -> ScalePeaks | None:
+            # The original size is always tested, however small the icon is
+            size = scaled_size(icon_gray.shape, scale, screenshot_gray.shape, 0 if scale == 1.0 else min_icon_size)
+            if size is None:
+                return None
+            resized_icon = cv2.resize(icon_gray, size, interpolation=cv2.INTER_LINEAR)
             resized_mask = None
             if icon_mask is not None:
-                # INTER_NEAREST preserves binary nature of mask
-                resized_mask = cv2.resize(icon_mask, (new_w, new_h), interpolation=cv2.INTER_NEAREST)
+                resized_mask = MultiScaleTemplateMatcher._scale_mask(icon_mask, resized_icon, scale)
+                if resized_mask is None:
+                    return None
 
-                # Threshold to ensure binary mask: 255 (opaque) or 0 (transparent)
-                # Pixels with alpha > 128 = include in matching
-                _, resized_mask = cv2.threshold(resized_mask, 128, 255, cv2.THRESH_BINARY)
-
-                # Validate mask quality (prevents inf/nan from edge cases)
-                # Check 1: Adaptive minimum opaque pixel count
-                opaque_count = np.sum(resized_mask > 0)
-                total_pixels = new_w * new_h
-
-                # Adaptive threshold: max(absolute minimum, ratio-based minimum)
-                min_opaque_pixels = max(
-                    CVConstants.MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_PIXELS_ABSOLUTE,
-                    int(CVConstants.MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_RATIO * total_pixels),
-                )
-
-                if opaque_count < min_opaque_pixels:
-                    log.info(
-                        f"Skipping scale {scale:.2f}x ({new_w}x{new_h} pix.) - mask too sparse "
-                        f"({opaque_count}/{total_pixels} opaque pixels, "
-                        f"need >= {min_opaque_pixels} [{CVConstants.MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_RATIO * 100:.0f}% ratio])"
-                    )
-                    continue
-
-                # Check 2: Texture complexity in opaque region (prevent uniform/flat regions)
-                opaque_region = resized_icon[resized_mask > 0]
-                if len(opaque_region) > 0:
-                    variance = np.var(opaque_region.astype(np.float32))
-                    std_dev = np.sqrt(variance)
-
-                    # Check if icon is too flat/uniform for reliable matching
-                    # Flat icons typically have std_dev < 5-10
-                    if std_dev < CVConstants.MULTISCALE_TEMPLATE_MIN_STD_DEV:
-                        log.info(
-                            f"Skipping scale {scale:.2f}x ({new_w}x{new_h} pix.) - masked region too uniform "
-                            f"(std_dev: {std_dev:.1f} < {CVConstants.MULTISCALE_TEMPLATE_MIN_STD_DEV}, "
-                            f"opaque: {opaque_count}/{total_pixels} pixels)"
-                        )
-                        continue
-
-                # Check 3: Prevent degenerate masks (ratio too low)
-                opaque_ratio = opaque_count / total_pixels
-                if opaque_ratio < CVConstants.MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_RATIO_DEGENERATE:
-                    log.info(
-                        f"Skipping scale {scale:.2f}x ({new_w}x{new_h} pix.) - mask nearly empty "
-                        f"({opaque_ratio * 100:.1f}% opaque, need >= {CVConstants.MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_RATIO_DEGENERATE * 100:.0f}%)"
-                    )
-                    continue
-
-            # Template matching with optional mask
             result = cv2.matchTemplate(screenshot_gray, resized_icon, cv2.TM_CCOEFF_NORMED, mask=resized_mask)
 
-            # Handle inf/nan in result matrix (can occur at specific positions where screenshot patches are uniform)
-            # Filter out both inf and nan to find valid matches
-            valid_mask = np.isfinite(result)
-            valid_values = result[valid_mask]
-
-            # Check if ALL positions are inf/nan (entire scale is invalid)
-            if len(valid_values) == 0:
-                inf_count = np.sum(np.isinf(result))
-                nan_count = np.sum(np.isnan(result))
-                total_positions = result.size
-
-                log.warning(
-                    f"Skipping scale {scale:.2f}x ({new_w}x{new_h} pix.) - all positions invalid "
-                    f"({inf_count} inf, {nan_count} nan out of {total_positions} positions)"
-                )
-                continue
-
-            # Log if partial inf/nan occurred (for debugging)
-            invalid_count = result.size - len(valid_values)
-            if invalid_count > 0:
-                invalid_pct = (invalid_count / result.size) * 100
+            # inf/nan occurs where a screenshot patch is uniform: ignore these positions
+            invalid = ~np.isfinite(result)
+            if invalid.any():
                 log.info(
-                    f"Scale {scale:.2f}x ({new_w}x{new_h} pix.) had {invalid_count}/{result.size} invalid positions "
-                    f"({invalid_pct:.1f}%, ignored)"
+                    f"Scale {scale:.2f}x ({size[0]}x{size[1]} pix.): "
+                    f"{np.count_nonzero(invalid)}/{result.size} invalid positions ignored"
                 )
+                result[invalid] = -np.inf
+            return ScalePeaks.of(result, fallback_threshold, scale, size)
 
-            # Find ALL locations where similarity >= fallback_threshold (among valid positions)
-            # Create a filtered result with valid values only
-            filtered_result = np.where(valid_mask, result, -np.inf)
-            match_locations = np.where(filtered_result >= fallback_threshold)
-
-            # Check for valid matches at this scale
-            if len(match_locations[0]) > 0:
-                for y_idx, x_idx in zip(match_locations[0], match_locations[1]):
-                    similarity = result[y_idx, x_idx]
-
-                    # Calculate center coordinates in original screenshot space
-                    # (y_idx, x_idx) is top-left in result matrix
-                    icon_h, icon_w = resized_icon.shape
-                    center_x = int(x_idx + icon_w // 2)
-                    center_y = int(y_idx + icon_h // 2)
-
-                    all_matches.append(
-                        {
-                            'location': (center_x, center_y),
-                            'similarity': float(similarity),
-                            'scale': scale,
-                            'size': (new_w, new_h),  # Size in screenshot coordinates
-                        }
-                    )
-
-                    log.info(
-                        f"Multi-scale template match at scale {scale:.2f}x ({new_w}x{new_h} pix.): "
-                        f"similarity {similarity:.3f} at ({center_x}, {center_y})"
-                    )
-
-            # Early termination only for EXACT matches (>0.95)
-            best_in_scale = np.max(valid_values) if len(valid_values) > 0 else -1
-            if best_in_scale > 0.95:
-                log.info(f"Early termination at scale {scale:.2f}x - found exact match ({best_in_scale:.3f})")
-                break
+        matches, _ = search_scales(match_scale, all_scales, "Multi-scale template")
 
         # Log mask usage for debugging (counts refer to original icon, not scaled)
         if icon_mask is not None:
@@ -1089,59 +691,39 @@ class MultiScaleTemplateMatcher:
                 f"(original icon: {original_transparent}/{original_total} transparent pixels)"
             )
 
-        if not all_matches:
-            log.info(
-                f"Stage 1 (multi-scale template) - no matches above fallback threshold "
-                f"{fallback_threshold}, continuing to ORB/SIFT"
-            )
-            return FeatureMatchingResult([], [], "multiscale_template")
-
-        # Apply NMS to remove overlapping duplicates
-        locations = [m['location'] for m in all_matches]
-        similarities = [m['similarity'] for m in all_matches]
-        sizes = [m['size'] for m in all_matches]
-        scales = [m['scale'] for m in all_matches]
-
-        # Create lookup dict for scales/sizes by location
-        match_metadata = {loc: {'scale': scale, 'size': size} for loc, scale, size in zip(locations, scales, sizes)}
-
-        filtered_locations, filtered_similarities = non_maximum_suppression(
-            locations, similarities, sizes, overlap_threshold=CVConstants.NMS_OVERLAP_THRESHOLD
+        return best_matches(
+            matches, "multiscale_template", "Stage 1 (multi-scale template)", threshold, fallback_threshold
         )
 
-        if not filtered_locations:
-            log.info("Stage 1 (multi-scale template) - all matches suppressed by NMS")
-            return FeatureMatchingResult([], [], "multiscale_template")
+    @staticmethod
+    def _scale_mask(icon_mask: np.ndarray, resized_icon: np.ndarray, scale: float) -> np.ndarray | None:
+        """The icon mask at the size of *resized_icon*, or None if too little of the icon is left to match."""
+        height, width = resized_icon.shape
+        # INTER_NEAREST and the threshold keep the mask binary: 255 (opaque) or 0 (transparent)
+        mask = cv2.resize(icon_mask, (width, height), interpolation=cv2.INTER_NEAREST)
+        _, mask = cv2.threshold(mask, 128, 255, cv2.THRESH_BINARY)
 
-        # Retrieve scales and sizes for filtered locations
-        filtered_scales = [match_metadata[loc]['scale'] for loc in filtered_locations]
-        filtered_sizes = [match_metadata[loc]['size'] for loc in filtered_locations]
-
-        # Sort by similarity (descending) and return
-        sorted_matches = sorted(
-            zip(filtered_locations, filtered_similarities, filtered_scales, filtered_sizes),
-            key=lambda x: x[1],
-            reverse=True,
+        opaque_count = int(np.count_nonzero(mask))
+        total_pixels = width * height
+        min_opaque_pixels = max(
+            CVConstants.MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_PIXELS_ABSOLUTE,
+            int(CVConstants.MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_RATIO * total_pixels),
         )
+        skipped = f"Skipping scale {scale:.2f}x ({width}x{height} pix.)"
+        if opaque_count < min_opaque_pixels:
+            log.info(f"{skipped} - mask too sparse ({opaque_count}/{total_pixels} opaque, need {min_opaque_pixels})")
+            return None
 
-        final_locations = [m[0] for m in sorted_matches]
-        final_similarities = [m[1] for m in sorted_matches]
-        final_scales = [m[2] for m in sorted_matches]
-        final_sizes = [m[3] for m in sorted_matches]
-
-        # Determine success level
-        best_similarity = final_similarities[0]
-        if best_similarity >= threshold:
+        # A flat region matches everywhere
+        std_dev = np.sqrt(np.var(resized_icon[mask > 0].astype(np.float32)))
+        if std_dev < CVConstants.MULTISCALE_TEMPLATE_MIN_STD_DEV:
             log.info(
-                f"Stage 1 (multi-scale template) found {len(final_locations)} matches "
-                f"(best: {best_similarity:.3f} >= threshold {threshold})"
+                f"{skipped} - masked region too uniform "
+                f"(std_dev: {std_dev:.1f} < {CVConstants.MULTISCALE_TEMPLATE_MIN_STD_DEV})"
             )
-        else:
-            log.info(
-                f"Stage 1 (multi-scale template) found {len(final_locations)} matches "
-                f"(best: {best_similarity:.3f} >= fallback {fallback_threshold})"
-            )
+            return None
 
-        return FeatureMatchingResult(
-            final_locations, final_similarities, "multiscale_template", scales=final_scales, sizes=final_sizes
-        )
+        if opaque_count / total_pixels < CVConstants.MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_RATIO_DEGENERATE:
+            log.info(f"{skipped} - mask nearly empty ({opaque_count / total_pixels * 100:.1f}% opaque)")
+            return None
+        return mask

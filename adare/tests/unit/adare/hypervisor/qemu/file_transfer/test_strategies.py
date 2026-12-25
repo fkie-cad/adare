@@ -177,7 +177,7 @@ class TestLibguestfsStrategy:
         result = strategy._generate_retrieval_script('/dev/sda1', specs)
         assert 'run' in result
         assert 'mount /dev/sda1 /' in result
-        assert '-download /adare/run/logs/adarevm.log' in result
+        assert '-download "/adare/run/logs/adarevm.log"' in result
 
     def test_generate_retrieval_script_with_directory(self):
         """Script should contain copy-out command for directories."""
@@ -194,7 +194,7 @@ class TestLibguestfsStrategy:
             }
         ]
         result = strategy._generate_retrieval_script('/dev/sda1', specs)
-        assert '-copy-out /adare/run/artifacts /tmp' in result
+        assert '-copy-out "/adare/run/artifacts" "/tmp"' in result
 
 
 class TestQGAStrategy:

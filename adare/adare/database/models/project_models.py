@@ -13,7 +13,7 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import backref, declarative_base, relationship
 from sqlalchemy_serializer import SerializerMixin
 
-from adare.database.models.run_verdict import compute_result_status
+from adare.database.models.run_verdict import compute_result_status, test_key
 from adare.database.models.sync_identity import RemoteIdentityMixin
 from adarelib.constants import StatusEnum
 
@@ -789,8 +789,8 @@ class ExperimentRun(SerializerMixin, ProjectBase):
         if not self.experiment:
             return StatusEnum.ERROR
         return compute_result_status(
-            [(t.success, t.abstract_test_id, t.result.status_id if t.result else None) for t in self.tests],
-            [test.id for test in self.experiment.abstract_tests],
+            [(t.success, test_key(t.abstract_test), t.result.status_id if t.result else None) for t in self.tests],
+            [(test.name, test.testfunction_id) for test in self.experiment.abstract_tests],
         )
 
     @hybrid_property

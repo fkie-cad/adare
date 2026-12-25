@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import attrs
 import ulid
 import ulid as ulid_module
 
@@ -31,6 +32,7 @@ import adare.backend.experiment.database as experiment_database
 from adare.backend.events.emitters import emit_action
 from adare.backend.experiment.action_executor import ActionExecutor
 from adare.backend.experiment.directory import DiffRunDirectory, ExperimentDirectory
+from adare.backend.experiment.event_listeners import start_event_listeners, stop_event_listeners
 from adare.backend.experiment.event_manager import EventManager
 from adare.backend.experiment.mcp_server_manager import MCPServerManager
 from adare.backend.experiment.print import ExperimentFlowConsole, flowconsolemanager
@@ -95,18 +97,13 @@ def is_visual_action(action: ActionType) -> bool:
 
 def filter_nested_actions(actions: list[ActionType]) -> list[ActionType]:
     """Recursively filter nested actions in blocks/loops."""
-    filtered = []
+    filtered: list[ActionType] = []
     for action in actions:
         if isinstance(action, (BlockAction, LoopAction)):
             # Recursively filter nested actions
             nested_filtered = filter_nested_actions(action.actions)
             if nested_filtered:  # Keep block if any visual actions remain
-                # Create a copy with filtered actions
-                if isinstance(action, BlockAction):
-                    filtered_action = BlockAction(when=action.when, actions=nested_filtered)
-                else:  # LoopAction
-                    filtered_action = LoopAction(items=action.items, loop_var=action.loop_var, actions=nested_filtered)
-                filtered.append(filtered_action)
+                filtered.append(attrs.evolve(action, actions=nested_filtered))
         elif is_visual_action(action):
             filtered.append(action)
         else:
@@ -141,42 +138,6 @@ def __create_and_start_flow_console(
     flowconsolemanager.add_handler(experiment_run_ulid, flow_console)
     flow_console.start()
     return flow_console
-
-
-def __start_event_listeners(experiment_run_ulid: str):
-    """
-    Start stage event coordinator and event listeners.
-
-    Args:
-        experiment_run_ulid: The experiment run ULID
-
-    Returns:
-        Tuple of (cli_thread, db_thread)
-    """
-    from adare.backend.events.coordinator import start_stage_coordinator
-    from adare.backend.events.listener import event_listener_cli
-
-    # Start the stage event coordinator first
-    start_stage_coordinator()
-    log.info("Stage event coordinator started")
-
-    # Note: In diff mode, we skip DB listener since there's no database persistence
-    # Only start CLI listener for console output
-    cli_ready_event = threading.Event()
-
-    def cli_wrapper():
-        cli_ready_event.set()
-        event_listener_cli(experiment_run_ulid)
-
-    cli_thread = threading.Thread(target=cli_wrapper, daemon=True)
-    cli_thread.start()
-
-    # Wait for listener to be ready (with timeout to prevent hangs)
-    if not cli_ready_event.wait(timeout=10.0):
-        raise RuntimeError("CLI event listener failed to start within 10 seconds")
-    log.info("Event listener ready")
-
-    return cli_thread
 
 
 async def experiment_diff_run(project_path: Path, experiment_name: str, environment_name: str) -> DiffModeResult:
@@ -296,7 +257,7 @@ async def experiment_diff_run(project_path: Path, experiment_name: str, environm
             ctx.experiment_run_ulid, disable_printing=False, external_stop_event=ctx.user_interrupt_event
         )
         # Start event listeners AFTER flow console
-        __start_event_listeners(ctx.experiment_run_ulid)
+        start_event_listeners(ctx.experiment_run_ulid, db=False)  # diff mode has no database records
 
         try:
             # 5. Start MCP server for target resolution
@@ -388,7 +349,7 @@ async def experiment_diff_run(project_path: Path, experiment_name: str, environm
 
                     # Execute action
                     log.info(f"Executing: {type(resolved_action).__name__}")
-                    result = await executor.execute_action(resolved_action)
+                    result = await executor.execute_action(action, variable_resolver=variable_resolver)
 
                     # Create and emit complete event
                     complete_event = event_manager.create_action_complete_event(
@@ -438,14 +399,8 @@ async def experiment_diff_run(project_path: Path, experiment_name: str, environm
 
                 loop.remove_signal_handler(signal.SIGINT)
 
-                # Give time for all events to be processed before stopping
-                await asyncio.sleep(2)
-
-                # Stop the stage event coordinator
-                from adare.backend.events.coordinator import stop_stage_coordinator
-
-                stop_stage_coordinator()
-                log.info("Stage event coordinator stopped")
+                # Show every event that is still queued before the summary
+                await asyncio.to_thread(stop_event_listeners, ctx.experiment_run_ulid)
 
                 # Log experiment summary before stopping console (if console was started)
                 if flow_console:
@@ -482,22 +437,15 @@ async def experiment_diff_run(project_path: Path, experiment_name: str, environm
                         level=0,
                     )
 
-                    # Give the flow console time to display the summary before stopping
-                    await asyncio.sleep(3)
-
-                    flow_console.stop()
+                    flow_console.stop()  # paints a last frame, with the summary
             except NameError:
                 # Handle case where variables are not yet defined (early exception)
                 pass
             except Exception as cleanup_error:
                 log.error(f"Error during cleanup: {cleanup_error}", exc_info=True)
-                # Ensure coordinator and console are stopped even if cleanup fails
-                try:
-                    from adare.backend.events.coordinator import stop_stage_coordinator
-
-                    stop_stage_coordinator()
-                except (ImportError, RuntimeError):
-                    pass
+                # Ensure listeners and console are stopped even if cleanup fails
+                with contextlib.suppress(RuntimeError):
+                    stop_event_listeners(ctx.experiment_run_ulid)
                 # Ensure flow console is stopped
                 if flow_console:
                     with contextlib.suppress(RuntimeError, ValueError):

@@ -4,6 +4,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import cattrs
+
 from adare.backend.events.pubsub import subscribe_cli, subscribe_db
 from adare.backend.experiment.print import flowconsolemanager
 from adare.types.event_types import event_type_resolver
@@ -31,7 +33,7 @@ _stage_level_cache = {}
 # Thread pool for async database operations
 _db_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="EventDB")
 
-# Database operation queue for batching
+# Database operations waiting for the writer thread
 _db_operation_queue = queue.Queue()
 _db_batch_processor_running = False
 _db_batch_lock = threading.Lock()
@@ -88,6 +90,16 @@ def _schedule_delayed_completion(stage_id: str, console, completion_callback, de
         timer.start()
 
 
+def wait_for_delayed_completions(timeout: float) -> bool:
+    """Wait until every spinner whose completion was delayed is completed; False after ``timeout`` seconds."""
+    deadline = time.monotonic() + timeout
+    with _spinner_lock:
+        pending = list(_spinner_timers.values())
+    for timer in pending:
+        timer.join(timeout=max(0.0, deadline - time.monotonic()))
+    return not any(timer.is_alive() for timer in pending)
+
+
 def _queue_db_operation(operation_type: str, **kwargs):
     """
     Queue a database operation for asynchronous processing.
@@ -112,19 +124,24 @@ def _queue_db_operation(operation_type: str, **kwargs):
 def drain_db_operations(timeout: float = 15.0) -> bool:
     """Block until every queued database write has been executed.
 
-    Event rows are persisted by a batching worker thread, so a reader that runs
+    Event rows are persisted by a worker thread, so a reader that runs
     right after the last event was emitted can still see an incomplete picture.
     The run summary is recomputed from those rows (see
     :mod:`adare.backend.experiment.run_tally`), so it has to wait for the queue.
 
+    Covers this last queue only. An event passes two others before it gets here;
+    :func:`adare.backend.experiment.event_listeners.flush_events` waits for all of them.
+
     Returns True if the queue drained within *timeout*.
     """
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while True:
         with _db_batch_lock:
             processor_idle = not _db_batch_processor_running
         if processor_idle and _db_operation_queue.empty():
             return True
+        if time.monotonic() >= deadline:
+            break
         time.sleep(0.02)
 
     log.warning(
@@ -144,7 +161,7 @@ def _ensure_db_batch_processor():
 
 
 def _process_db_operations():
-    """Process database operations in batches to improve performance."""
+    """Write the queued database operations until the queue is empty, then end."""
     global _db_batch_processor_running
 
     try:
@@ -168,23 +185,28 @@ def _process_db_operations():
                     _execute_db_batch(batch)
                     batch = []
 
-                # Check if queue is truly empty before stopping
-                if _db_operation_queue.empty():
-                    break
+                # Decide to stop under the lock: a producer enqueues first and then takes
+                # the lock to check the flag, so its operation is either seen here or it
+                # starts a new processor. Checked without the lock, an operation queued in
+                # between was left behind.
+                with _db_batch_lock:
+                    if _db_operation_queue.empty():
+                        _db_batch_processor_running = False
+                        return
 
     except Exception as e:
         log.error(f"Error in database batch processor: {e}", exc_info=True)
-    finally:
-        # Process any final operations
-        if batch:
-            _execute_db_batch(batch)
-
         with _db_batch_lock:
             _db_batch_processor_running = False
 
 
 def _execute_db_batch(batch):
-    """Execute a batch of database operations."""
+    """Write these operations one after the other.
+
+    Not one transaction: each event opens its own session, so one that cannot be
+    written does not take the others with it. Sharing the session would save next to
+    nothing (about 0.05 of 0.35 ms per event).
+    """
     if not batch:
         return
 
@@ -321,6 +343,9 @@ def event_listener_cli(ulid):
     console = flowconsolemanager.get_handler(ulid)
     if not console:
         log.error(f"[EventListener CLI] No console found for ULID: {ulid}")
+        # Read on: the end of the run waits until its queues are empty
+        for _ in subscribe_cli(ulid):
+            pass
         return
 
     log.info("Event listener optimized with stage hierarchy caching and async DB operations")
@@ -574,12 +599,17 @@ def event_listener_db(ulid):
         event_type = event.get("type", "stage")
 
         if event_type == "stage":
-            stage = event.get("data", {})
+            stage_data = event.get("data", {})
             stage_id = event.get("stage_id")
-            stage = Stage.from_dict(stage) if stage else None
-            if not stage:
+            if not stage_data:
                 log.error(f"[EventListener DB] No stage data found in event: {event}")
-                return
+                continue
+            try:
+                stage = Stage.from_dict(stage_data)
+            except (KeyError, ValueError, TypeError, cattrs.BaseValidationError) as e:
+                # One unreadable event must not end the listener: every later event would be lost.
+                log.error(f"[EventListener DB] Cannot read stage event {stage_id}: {e}", exc_info=True)
+                continue
 
             # Queue database operation for async processing
             _queue_db_operation('stage_update', stage=stage, ulid=ulid, stage_id=stage_id)
@@ -605,7 +635,7 @@ def event_listener_db(ulid):
 
             if not action_data:
                 log.error(f"[EventListener DB] No action data found in event: {event}")
-                return
+                continue
 
             try:
                 from adare.types.event_types import event_type_resolver

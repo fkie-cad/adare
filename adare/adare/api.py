@@ -197,10 +197,6 @@ class ExperimentAPI:
         """Create example experiment."""
         return self._service.example(project_path, name)
 
-    def test(self, project_path, name, environment_name):
-        """Test experiment."""
-        return self._service.test(project_path, name, environment_name)
-
     async def run(self, project_path, name, environment_name):
         """Run experiment in the background."""
         return await self._service.run(project_path, name, environment_name)
@@ -581,10 +577,6 @@ class WebAPI:
     def sync(self, request=None):
         """Sync with web service."""
         return self._service.sync(request)
-
-    def upload_run(self, request):
-        """Upload run to web."""
-        return self._service.upload_run(request)
 
     def publish_run(self, request):
         """Publish run to web."""

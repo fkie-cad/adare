@@ -1,13 +1,16 @@
+from __future__ import annotations
+
 # external imports
 import logging
+from typing import TYPE_CHECKING
 
-import pandas as pd
 from rich.panel import Panel
 from rich.table import Table
 
 # internal imports
-from adare.database.api.frontend import DataRetrievalApi
-from adare.frontend.terminal.console import DefaultConsole
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 log = logging.getLogger(__name__)
 
@@ -47,32 +50,3 @@ class ExperimentTablePanel:
                 web_status,
             )
         return Panel(table, title="[b gold3]experiments[/b gold3]", border_style="blue", title_align="left")
-
-
-def print_experiment_list(formatter=None, output_file=None, dual_output=False):
-    """Print experiment list in the configured output format."""
-
-    # Get data from database
-    with DataRetrievalApi() as db:
-        experiments = db.get_experiments()
-
-    # Get formatter if not provided
-    if formatter is None:
-        from adare.run import get_formatter_from_context
-
-        formatter, output_file, dual_output = get_formatter_from_context()
-
-    if dual_output or formatter.format_type.value != 'rich':
-        # Use StructuredDataApi for JSON/YAML output
-        from adare.database.api.structured_data import StructuredDataApi
-
-        with StructuredDataApi() as api:
-            experiments_structured = api.get_experiments_structured()
-            experiment_list = [exp.to_dict() for exp in experiments_structured]
-            formatter.print_or_save({'experiments': experiment_list}, output_file, dual_output)
-    else:
-        # Use existing Rich formatting
-        # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
-        # the terminal height and silently drops the overflowing rows, which reads
-        # as "those experiments do not exist".
-        DefaultConsole().print(ExperimentTablePanel(experiments))

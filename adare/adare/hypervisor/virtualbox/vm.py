@@ -16,7 +16,7 @@ from adare.hypervisor.base.vm import AbstractVM
 from adare.hypervisor.exceptions import VMAlreadyRunningException, VMImportException, VMNotFoundException
 from adare.hypervisor.virtualbox.manager import VirtualBoxManager
 from adare.hypervisor.virtualbox.mixins import CommandExecutionMixin, NetworkingMixin, SnapshotMixin
-from adare.hypervisor.virtualbox.utils import read_file_hash, run_subprocess
+from adare.hypervisor.virtualbox.utils import run_subprocess
 from adarelib.constants import StatusEnum
 
 if TYPE_CHECKING:
@@ -306,22 +306,6 @@ class VirtualBoxVM(CommandExecutionMixin, SnapshotMixin, NetworkingMixin, Abstra
 
         self._background_pids.clear()
         log.debug(f"Cleaned up background processes for VM '{self.vm_name}'")
-
-    def is_fully_booted(self, silent: bool = False) -> bool:
-        """Check if the VM is fully booted by running a simple test command."""
-        try:
-            command = "echo Fully booted"
-            return_value = asyncio.run(self.run_command(command, silent=silent))
-            is_booted = return_value == 0
-            if is_booted and not silent:
-                log.info(f"VM '{self.vm_name}' is fully booted.")
-            elif not is_booted and not silent:
-                log.debug(f"VM '{self.vm_name}' is not fully booted yet.")
-            return is_booted
-        except Exception as e:
-            if not silent:
-                log.debug(f"Error checking if VM '{self.vm_name}' is booted: {e}")
-            return False
 
     async def stop(self, ctx_manager=None, log_file: Path | None = None, silent: bool = False, force: bool = False):
         """Stop the VM."""
@@ -759,57 +743,6 @@ class VirtualBoxVM(CommandExecutionMixin, SnapshotMixin, NetworkingMixin, Abstra
                     ) from e
 
         return await self.manager.run_async(_import_async)
-
-    def ovf_is_identical(self, ovf_path: str) -> bool:
-        """Check if OVF file is identical to stored hash."""
-
-        def _ovf_is_identical():
-            try:
-                current_hash = read_file_hash(ovf_path)
-                if not current_hash:
-                    return False
-
-                # Get stored hash from VM info
-                result = run_subprocess(
-                    [self.vboxmanage_exe, "getextradata", self.vm_name, "ovf_hash"],
-                    log_prefix=f"ovf_is_identical({ovf_path}): ",
-                    check=False,
-                )
-
-                if result.returncode != 0:
-                    return False
-
-                stored_hash = result.stdout.strip()
-                is_identical = current_hash == stored_hash
-                log.debug(f"OVF hash comparison for '{self.vm_name}': {is_identical}")
-                return is_identical
-            except Exception as e:
-                log.error(f"Error checking OVF hash for '{self.vm_name}': {e}")
-                return False
-
-        return self.manager.run(_ovf_is_identical)
-
-    def store_ovf_hash(self, ovf_path: str):
-        """Store OVF file hash in VM metadata."""
-
-        def _store_ovf_hash():
-            try:
-                file_hash = read_file_hash(ovf_path)
-                if not file_hash:
-                    return False
-
-                run_subprocess(
-                    [self.vboxmanage_exe, "setextradata", self.vm_name, "ovf_hash", file_hash],
-                    log_prefix=f"store_ovf_hash({ovf_path}): ",
-                )
-
-                log.debug(f"Stored OVF hash for VM '{self.vm_name}': {file_hash}")
-                return True
-            except Exception as e:
-                log.error(f"Error storing OVF hash for VM '{self.vm_name}': {e}")
-                return False
-
-        return self.manager.run(_store_ovf_hash)
 
     # !keep unused at the moment but maybe use later -> makes clock weird. Timezone and time do not match in vm
     async def disable_time_sync(

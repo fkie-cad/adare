@@ -1,16 +1,11 @@
 """
 Image Processing Helper Functions.
+
+cv2 and numpy are imported where they are used: the dev and run commands import this module.
 """
 
 import base64
 import logging
-
-try:
-    import cv2
-    import numpy as np
-except ImportError:
-    cv2 = None
-    np = None
 
 log = logging.getLogger(__name__)
 
@@ -25,8 +20,9 @@ def decode_base64_image(image_base64: str):
         ImportError: If opencv-python or numpy are not installed
         ValueError: If the data is not a decodable image
     """
-    if cv2 is None or np is None:
-        raise ImportError("opencv-python and numpy are required for image comparison")
+    import cv2
+    import numpy as np
+
     try:
         raw = base64.b64decode(image_base64)
     except (ValueError, TypeError) as e:
@@ -43,6 +39,9 @@ def count_changed_pixels(before, after, region: tuple[int, int, int, int] | None
     Only the region is compared, so change elsewhere (a taskbar clock, an animation) does
     not count. Differently sized frames (resolution change) count as fully changed.
     """
+    import cv2
+    import numpy as np
+
     if before.shape != after.shape:
         h, w = before.shape[:2]
         return (region[2] * region[3]) if region else w * h
@@ -56,6 +55,8 @@ def count_changed_pixels(before, after, region: tuple[int, int, int, int] | None
 
 def encode_webp(image, quality: int = 80) -> bytes:
     """Encode a decoded image as WebP (evidence screenshots)."""
+    import cv2
+
     ok, buffer = cv2.imencode('.webp', image, [cv2.IMWRITE_WEBP_QUALITY, quality])
     if not ok:
         raise ValueError("WebP encoding failed")
@@ -77,8 +78,8 @@ def calculate_pixel_change(img1_base64: str, img2_base64: str) -> float:
         ImportError: If opencv-python or numpy are not installed
         ValueError: If images cannot be decoded or have different dimensions
     """
-    if cv2 is None or np is None:
-        raise ImportError("opencv-python and numpy are required for pixel change calculation")
+    import cv2
+    import numpy as np
 
     try:
         # Decode first image

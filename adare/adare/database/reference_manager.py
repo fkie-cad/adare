@@ -9,27 +9,13 @@ import logging
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 from adare.database.api.base import GlobalDatabaseApi, ProjectDatabaseApi
-from adare.database.exceptions import DatabaseError
 from adare.database.models.global_models import Environment, Project, TestFunction, Vm
-from adare.database.models.project_models import Experiment, ExperimentRun
+from adare.database.models.project_models import ExperimentRun
 from adare.database.utils.error_handling import DB_ACCESS_ERRORS
 
 log = logging.getLogger(__name__)
-
-
-class GlobalResourceNotFoundError(DatabaseError):
-    """Raised when a referenced global resource cannot be found."""
-
-    pass
-
-
-class InvalidReferenceError(DatabaseError):
-    """Raised when a reference is invalid or malformed."""
-
-    pass
 
 
 class ReferenceManager:
@@ -138,122 +124,6 @@ class ReferenceManager:
         except DB_ACCESS_ERRORS as e:
             log.error(f"Error validating environment {environment_id}: {e}")
             return False
-
-    def validate_vm_exists(self, vm_id: str) -> bool:
-        """
-        Validate that a global VM exists.
-
-        Args:
-            vm_id: Global VM ID
-
-        Returns:
-            True if VM exists, False otherwise
-        """
-        try:
-            with self._get_global_api() as api:
-                vm = api.get_by_ulid(Vm, vm_id)
-                return vm is not None
-        except DB_ACCESS_ERRORS as e:
-            log.error(f"Error validating VM {vm_id}: {e}")
-            return False
-
-    def validate_testfunction_exists(self, testfunction_id: str) -> bool:
-        """
-        Validate that a global test function exists.
-
-        Args:
-            testfunction_id: Global test function ID
-
-        Returns:
-            True if test function exists, False otherwise
-        """
-        try:
-            with self._get_global_api() as api:
-                testfunction = api.get_by_ulid(TestFunction, testfunction_id)
-                return testfunction is not None
-        except DB_ACCESS_ERRORS as e:
-            log.error(f"Error validating test function {testfunction_id}: {e}")
-            return False
-
-    def get_environment_info(self, environment_id: str) -> dict[str, Any] | None:
-        """
-        Get environment information from global database.
-
-        Args:
-            environment_id: Global environment ID
-
-        Returns:
-            Dictionary with environment info or None if not found
-        """
-        try:
-            with self._get_global_api() as api:
-                environment = api.get_by_ulid(Environment, environment_id)
-                if environment:
-                    api.expunge(environment)
-                    return {
-                        'id': environment.id,
-                        'name': environment.name,
-                        'description': environment.description,
-                        'vm_id': environment.vm_id,
-                        'file': environment.file,
-                    }
-                return None
-        except DB_ACCESS_ERRORS as e:
-            log.error(f"Error getting environment info {environment_id}: {e}")
-            return None
-
-    def get_vm_info(self, vm_id: str) -> dict[str, Any] | None:
-        """
-        Get VM information from global database.
-
-        Args:
-            vm_id: Global VM ID
-
-        Returns:
-            Dictionary with VM info or None if not found
-        """
-        try:
-            with self._get_global_api() as api:
-                vm = api.get_by_ulid(Vm, vm_id)
-                if vm:
-                    api.expunge(vm)
-                    return {
-                        'id': vm.id,
-                        'name': vm.name,
-                        'description': vm.description,
-                        'file': vm.file,
-                        'hash': vm.hash,
-                    }
-                return None
-        except DB_ACCESS_ERRORS as e:
-            log.error(f"Error getting VM info {vm_id}: {e}")
-            return None
-
-    def get_testfunction_info(self, testfunction_id: str) -> dict[str, Any] | None:
-        """
-        Get test function information from global database.
-
-        Args:
-            testfunction_id: Global test function ID
-
-        Returns:
-            Dictionary with test function info or None if not found
-        """
-        try:
-            with self._get_global_api() as api:
-                testfunction = api.get_by_ulid(TestFunction, testfunction_id)
-                if testfunction:
-                    api.expunge(testfunction)
-                    return {
-                        'id': testfunction.id,
-                        'name': testfunction.name,
-                        'description': testfunction.description,
-                        'dotnotation': testfunction.dotnotation,
-                    }
-                return None
-        except DB_ACCESS_ERRORS as e:
-            log.error(f"Error getting test function info {testfunction_id}: {e}")
-            return None
 
     def get_environment_object(self, environment_id: str):
         """
@@ -439,126 +309,6 @@ class ReferenceManager:
             log.error(f"Error finding projects using VM {vm_id}: {e}")
 
         return projects
-
-    def get_projects_using_testfunction(self, testfunction_id: str) -> list[str]:
-        """
-        Get list of project paths that use a specific test function.
-
-        Args:
-            testfunction_id: Global test function ID
-
-        Returns:
-            List of project paths using this test function
-        """
-        projects = []
-        try:
-            with self._get_global_api() as api:
-                all_projects = api._session.query(Project).all()
-
-                for project in all_projects:
-                    try:
-                        project_path = Path(project.path)
-                        with ProjectDatabaseApi(project_path) as project_api:
-                            # Check if any abstract tests reference this test function
-                            from adare.database.models.project_models import AbstractTest
-
-                            tests = (
-                                project_api._session.query(AbstractTest)
-                                .filter(AbstractTest.testfunction_id == testfunction_id)
-                                .all()
-                            )
-                            if tests:
-                                projects.append(project.path)
-                    except DB_ACCESS_ERRORS as e:
-                        log.warning(f"Error checking project {project.path}: {e}")
-
-        except DB_ACCESS_ERRORS as e:
-            log.error(f"Error finding projects using test function {testfunction_id}: {e}")
-
-        return projects
-
-    def validate_experiment_references(self, project_path: Path, experiment_id: str) -> dict[str, Any]:
-        """
-        Validate all global references in an experiment.
-
-        Args:
-            project_path: Path to the project
-            experiment_id: Experiment ID
-
-        Returns:
-            Dictionary with validation results
-        """
-        results = {'valid': True, 'missing_environments': [], 'missing_testfunctions': [], 'errors': []}
-
-        try:
-            with ProjectDatabaseApi(project_path) as project_api:
-                experiment = project_api.get_by_ulid(Experiment, experiment_id)
-                if not experiment:
-                    results['valid'] = False
-                    results['errors'].append(f"Experiment {experiment_id} not found")
-                    return results
-
-                # Validate environment references
-                if hasattr(experiment, 'environment_ids') and experiment.environment_ids:
-                    for env_id in experiment.environment_ids:
-                        if not self.validate_environment_exists(env_id):
-                            results['valid'] = False
-                            results['missing_environments'].append(env_id)
-
-                # Validate test function references in abstract tests
-                for abstract_test in experiment.abstract_tests:
-                    if not self.validate_testfunction_exists(abstract_test.testfunction_id):
-                        results['valid'] = False
-                        results['missing_testfunctions'].append(abstract_test.testfunction_id)
-
-        except DB_ACCESS_ERRORS as e:
-            results['valid'] = False
-            results['errors'].append(f"Error validating experiment: {e}")
-            log.error(f"Error validating experiment {experiment_id}: {e}")
-
-        return results
-
-    def validate_project_references(self, project_path: Path) -> dict[str, Any]:
-        """
-        Validate all global references in a project.
-
-        Args:
-            project_path: Path to the project
-
-        Returns:
-            Dictionary with validation results
-        """
-        results = {
-            'valid': True,
-            'missing_environments': set(),
-            'missing_testfunctions': set(),
-            'invalid_experiments': [],
-            'errors': [],
-        }
-
-        try:
-            with ProjectDatabaseApi(project_path) as project_api:
-                experiments = project_api._session.query(Experiment).all()
-
-                for experiment in experiments:
-                    exp_results = self.validate_experiment_references(project_path, experiment.id)
-                    if not exp_results['valid']:
-                        results['valid'] = False
-                        results['invalid_experiments'].append(experiment.name)
-                        results['missing_environments'].update(exp_results['missing_environments'])
-                        results['missing_testfunctions'].update(exp_results['missing_testfunctions'])
-                        results['errors'].extend(exp_results['errors'])
-
-                # Convert sets back to lists for JSON serialization
-                results['missing_environments'] = list(results['missing_environments'])
-                results['missing_testfunctions'] = list(results['missing_testfunctions'])
-
-        except DB_ACCESS_ERRORS as e:
-            results['valid'] = False
-            results['errors'].append(f"Error validating project: {e}")
-            log.error(f"Error validating project {project_path}: {e}")
-
-        return results
 
     def get_vm_instance_object(self, vm_instance_id: str):
         """

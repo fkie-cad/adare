@@ -1,5 +1,8 @@
 """Host-mode QGA probe tests judge like the in-guest versions (linux / windows / standard collections)."""
 
+import shlex
+import shutil
+import subprocess
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -99,7 +102,116 @@ class TestStatFailures:
             await getattr(proxy, method)('/x')
 
 
+_AWKWARD_PATHS = ["/home/u/it's here.txt", '/tmp/a b;$(id)', '-rf']
+_AWKWARD_WINDOWS_PATHS = [r"C:\$Recycle.Bin\S-1-5\$I1 it's.txt"]
+
+
+class TestFileProbes:
+    """The path reaches the guest literally, and owners / groups with spaces survive the way back."""
+
+    METHODS = ('get_file_stat', 'get_file_permissions', 'get_file_timestamps')
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('method', METHODS)
+    @pytest.mark.parametrize('path', _AWKWARD_PATHS)
+    async def test_linux_path_is_one_literal_shell_word(self, method, path):
+        proxy, vm = _proxy('linux', _ok())
+        await getattr(proxy, method)(path)
+        assert shlex.split(vm.commands[0])[-2:] == ['--', path]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('method', METHODS)
+    @pytest.mark.parametrize('path', _AWKWARD_WINDOWS_PATHS)
+    async def test_windows_path_is_single_quoted(self, method, path):
+        """``$Recycle.Bin`` in double quotes would be expanded to nothing."""
+        proxy, vm = _proxy('windows', _ok())
+        await getattr(proxy, method)(path)
+        assert r"-LiteralPath 'C:\$Recycle.Bin\S-1-5\$I1 it''s.txt'" in vm.commands[0]
+
+    @pytest.mark.asyncio
+    async def test_a_real_stat_answers_for_a_path_with_a_quote_and_spaces(self, tmp_path):
+        """The generated command run by a real shell, where GNU stat is available."""
+        prelude = 'stat() { gstat "$@"; }; ' if shutil.which('gstat') else ''  # Homebrew's GNU stat
+        if subprocess.run(['bash', '-c', f"{prelude}stat -c '%a' /"], capture_output=True).returncode != 0:
+            pytest.skip('no GNU stat on this machine')
+        target = tmp_path / "it's here.txt"
+        target.write_text('12345')
+        target.chmod(0o640)
+
+        async def run_command(command, **kwargs):
+            done = subprocess.run(['bash', '-c', prelude + command], capture_output=True, text=True)
+            return _ok(done.stdout, done.returncode, done.stderr)
+
+        stat = await GuestCommandProxy(SimpleNamespace(run_command=run_command), 'linux').get_file_stat(str(target))
+        assert (stat['permissions'], stat['size']) == ('640', 5)
+
+    @pytest.mark.asyncio
+    async def test_linux_owner_and_group_with_spaces(self):
+        proxy, _ = _proxy('linux', _ok('PERM:640\nOWNER:LAB\\jane doe\nGROUP:domain users\n'))
+        assert await proxy.get_file_permissions('/x') == {
+            'permissions': '640',
+            'owner': 'LAB\\jane doe',
+            'group': 'domain users',
+        }
+
+    @pytest.mark.asyncio
+    async def test_windows_owner_with_a_space(self):
+        proxy, _ = _proxy('windows', _ok('OWNER:NT AUTHORITY\\SYSTEM\r\nGROUP:NT AUTHORITY\\SYSTEM\r\n'))
+        assert await proxy.get_file_permissions(r'C:\x') == {
+            'owner': 'NT AUTHORITY\\SYSTEM',
+            'group': 'NT AUTHORITY\\SYSTEM',
+        }
+
+    @pytest.mark.asyncio
+    async def test_stat_and_timestamps_are_typed(self):
+        answer = 'PERM:644\nOWNER:u\nGROUP:g g\nSIZE:12\nMTIME:3.5\nATIME:2\nCTIME:1\n'
+        proxy, _ = _proxy('linux', _ok(answer), _ok('MTIME:3.5\nATIME:2\nCTIME:odd\n'))
+        assert await proxy.get_file_stat('/x') == {
+            'permissions': '644',
+            'owner': 'u',
+            'group': 'g g',
+            'size': 12,
+            'mtime': 3.5,
+            'atime': 2.0,
+            'ctime': 1.0,
+        }
+        assert await proxy.get_file_timestamps('/x') == {'mtime': 3.5, 'atime': 2.0}
+
+    @pytest.mark.asyncio
+    async def test_a_failed_get_file_stat_is_empty(self):
+        proxy, _ = _proxy('linux', _ok('', returncode=1, stderr='stat: No such file or directory'))
+        assert await proxy.get_file_stat('/x') == {}
+
+
+class TestServiceStatus:
+    @pytest.mark.asyncio
+    async def test_names_are_quoted(self):
+        proxy, vm = _proxy('linux', _ok('active\n'))
+        assert await proxy.get_service_status("a'b") == 'active'
+        assert shlex.split(vm.commands[0])[:4] == ['systemctl', 'is-active', '--', "a'b"]
+        proxy, vm = _proxy('windows', _ok('Running\r\n'))
+        assert await proxy.get_service_status('MSSQL$DB') == 'running'
+        assert "-Name 'MSSQL$DB'" in vm.commands[0]
+
+    @pytest.mark.asyncio
+    async def test_an_inactive_service_is_inactive(self):
+        """``systemctl is-active`` prints the state and exits 3 for everything but 'active'."""
+        proxy, vm = _proxy('linux', _ok('inactive\n', returncode=3))
+        assert await proxy.get_service_status('cups') == 'inactive'
+        assert 'echo unknown' not in vm.commands[0]
+        proxy, _ = _proxy('linux', _ok('', returncode=127))
+        assert await proxy.get_service_status('cups') == 'unknown'
+
+
 class TestRegistryValueGet:
+    @pytest.mark.asyncio
+    async def test_key_path_is_single_quoted(self):
+        proxy, vm = _proxy('windows', self._answer('String', '"1"'), _ok('EXISTS\n'))
+        await proxy.registry_value_get(r"HKLM/Software/$x it's", 'n')
+        assert await proxy.registry_key_exists(r"HKLM/Software/$x it's")
+        for command in vm.commands:
+            assert r"'Registry::HKEY_LOCAL_MACHINE\Software\$x it''s'" in command
+
     @staticmethod
     def _answer(kind, json_value):
         return _ok(f'TYPE:{kind}\nVALUE:{json_value}\n')

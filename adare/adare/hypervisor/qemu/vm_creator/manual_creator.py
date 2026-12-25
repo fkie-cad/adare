@@ -2,7 +2,6 @@
 
 import logging
 import platform
-import subprocess
 import time
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from adare.hypervisor.qemu.firmware import find_ovmf_firmware
 from adare.hypervisor.qemu.vm_creator.base_creator import BaseVMCreator, VMCreationError
 from adare.hypervisor.qemu.vm_creator.guest_readiness import GUEST_PASSWORD, GUEST_USER
 from adare.hypervisor.qemu.vm_creator.os_catalog import OsDefinition, SetupLevel
+from adare.hypervisor.qemu.vm_creator.progress import qemu_stderr, start_qemu
 from adare.hypervisor.qemu.vm_creator.qmp_utils import (
     qemu_params_for_arch,
     wait_for_input_or_exit,
@@ -107,7 +107,7 @@ class ManualVMCreator(BaseVMCreator):
             setup_level=self.setup_level,
             allow_emulation=self.allow_emulation,
         )
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = start_qemu(cmd)
         try:
             engine.make_ready_in_session(proc, qmp_sock, qga_sock, run_dir)
         except (VMCreationError, OSError) as e:
@@ -255,17 +255,12 @@ def _run_manual_installation(
 
     log.info(f'Starting QEMU manual installation: {" ".join(cmd)}')
 
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    process = start_qemu(cmd)
 
     # Check for early QEMU failure (bad args, port conflict, etc.)
     time.sleep(3)
     if process.poll() is not None:
-        stderr = process.stderr.read().decode() if process.stderr else ''
-        raise ManualVMCreationError(f'QEMU exited immediately (code {process.returncode}): {stderr.strip()}')
+        raise ManualVMCreationError(f'QEMU exited immediately (code {process.returncode}): {qemu_stderr(process)}')
 
     display_backend = 'Cocoa' if platform.system() == 'Darwin' else 'GTK'
     print_section('Interactive Installation')
@@ -285,8 +280,7 @@ def _run_manual_installation(
             qmp_sock_path.unlink()
 
     if process.returncode and process.returncode != 0:
-        stderr = process.stderr.read().decode() if process.stderr else ''
-        raise ManualVMCreationError(f'QEMU exited with code {process.returncode}: {stderr.strip()}')
+        raise ManualVMCreationError(f'QEMU exited with code {process.returncode}: {qemu_stderr(process)}')
 
 
 def _warn_not_ready(detail: str) -> None:

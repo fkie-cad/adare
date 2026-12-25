@@ -3,40 +3,53 @@ Submit Service - Business logic for submitting experiments, testfunctions, and e
 to the shared Gitea repository via pull requests.
 """
 
+from __future__ import annotations
+
 import logging
+from collections.abc import Callable
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from adare.core.dto.web import SubmitRequest, SubmitResult
 from adare.core.result import Result
 
+if TYPE_CHECKING:
+    from adare.webappaccess.gitea_api import GiteaApiClient
+
 log = logging.getLogger(__name__)
+
+_LOGIN_HINT = 'Run "adare web login" first'
+
+
+def _gitea_client() -> GiteaApiClient:
+    """A client for the shared repository with the logged-in user's token."""
+    import adare.config.server as config_server
+    from adare.webappaccess.exceptions import NotLoggedInError
+    from adare.webappaccess.gitea_api import GiteaApiClient
+    from adare.webappaccess.login import WebappLogin
+
+    user_session = WebappLogin().get_user_session()
+    if not user_session:
+        raise NotLoggedInError(log, message='You must be logged in to submit content')
+    return GiteaApiClient(config_server.GITEA_URL, user_session['gitea_token'])
 
 
 class SubmitService:
     """Service for submitting content to the shared Gitea repo as PRs."""
 
-    def submit_experiment(self, request: SubmitRequest) -> Result[SubmitResult]:
-        import requests
+    def __init__(self, client_factory: Callable[[], GiteaApiClient] = _gitea_client) -> None:
+        self._client_factory = client_factory
 
-        from adare.webappaccess.exceptions import NotLoggedInError
-        from adare.webappaccess.experiment_export import (
-            ExperimentSubmissionError,
-            export_experiment_for_submission,
-        )
+    def submit_experiment(self, request: SubmitRequest) -> Result[SubmitResult]:
+        from adare.webappaccess.experiment_export import ExperimentSubmissionError, export_experiment_for_submission
 
         try:
-            files = export_experiment_for_submission(
-                request.project_path,
-                request.name,
-                check_dependencies=not request.skip_dependency_check,
-            )
-            pr = self._create_pr('experiment', request.name, files, action=request.action)
-            return Result.ok(
-                SubmitResult(
-                    pr_url=pr['html_url'],
-                    pr_number=pr['number'],
-                    message=f"PR #{pr['number']} created for experiment '{request.name}'",
-                )
+            return self._submit(
+                'experiment',
+                request,
+                lambda: export_experiment_for_submission(
+                    request.project_path, request.name, check_dependencies=not request.skip_dependency_check
+                ),
             )
         except ExperimentSubmissionError as e:
             return Result.fail(
@@ -49,68 +62,20 @@ class SubmitService:
                     'Override the check with: adare web submit experiment <name> --skip-dependency-check',
                 ],
             )
-        except FileNotFoundError as e:
-            return Result.fail(
-                code="FileNotFound", message=str(e), solutions=['Verify the experiment exists in your project']
-            )
-        except NotLoggedInError as e:
-            return Result.fail(code="NotLoggedIn", message=str(e), solutions=['Run "adare web login" first'])
-        except (RuntimeError, requests.HTTPError, requests.ConnectionError) as e:
-            log.error(f"Failed to submit experiment: {e}")
-            return Result.fail(
-                code="SubmitError",
-                message=f"Failed to submit experiment: {e}",
-                solutions=['Check your internet connection', 'Verify you are logged in'],
-            )
 
     def submit_testfunction(self, request: SubmitRequest) -> Result[SubmitResult]:
-        import requests
-
-        from adare.webappaccess.exceptions import NotLoggedInError
         from adare.webappaccess.experiment_export import export_testfunction_for_submission
 
-        try:
-            files = export_testfunction_for_submission(request.project_path, request.name)
-            pr = self._create_pr('testfunction', request.name, files, action=request.action)
-            return Result.ok(
-                SubmitResult(
-                    pr_url=pr['html_url'],
-                    pr_number=pr['number'],
-                    message=f"PR #{pr['number']} created for testfunction '{request.name}'",
-                )
-            )
-        except FileNotFoundError as e:
-            return Result.fail(
-                code="FileNotFound", message=str(e), solutions=['Verify the testfunction exists in your project']
-            )
-        except NotLoggedInError as e:
-            return Result.fail(code="NotLoggedIn", message=str(e), solutions=['Run "adare web login" first'])
-        except (RuntimeError, requests.HTTPError, requests.ConnectionError) as e:
-            log.error(f"Failed to submit testfunction: {e}")
-            return Result.fail(
-                code="SubmitError",
-                message=f"Failed to submit testfunction: {e}",
-                solutions=['Check your internet connection', 'Verify you are logged in'],
-            )
-
-    def submit_environment(self, request: SubmitRequest) -> Result[SubmitResult]:
-        import requests
-
-        from adare.webappaccess.exceptions import NotLoggedInError
-        from adare.webappaccess.experiment_export import (
-            EnvironmentSubmissionError,
-            export_environment_for_submission,
+        return self._submit(
+            'testfunction', request, lambda: export_testfunction_for_submission(request.project_path, request.name)
         )
 
+    def submit_environment(self, request: SubmitRequest) -> Result[SubmitResult]:
+        from adare.webappaccess.experiment_export import EnvironmentSubmissionError, export_environment_for_submission
+
         try:
-            files = export_environment_for_submission(request.project_path, request.name)
-            pr = self._create_pr('environment', request.name, files, action=request.action)
-            return Result.ok(
-                SubmitResult(
-                    pr_url=pr['html_url'],
-                    pr_number=pr['number'],
-                    message=f"PR #{pr['number']} created for environment '{request.name}'",
-                )
+            return self._submit(
+                'environment', request, lambda: export_environment_for_submission(request.project_path, request.name)
             )
         except EnvironmentSubmissionError as e:
             return Result.fail(
@@ -123,21 +88,39 @@ class SubmitService:
                     '<name> --vm-url <url> --vm-format <fmt>',
                 ],
             )
+
+    def _submit(
+        self, entity_type: str, request: SubmitRequest, export: Callable[[], dict[str, bytes]]
+    ) -> Result[SubmitResult]:
+        """Export the content and open (or update) its PR. The export's own validation errors propagate."""
+        import requests
+
+        from adare.webappaccess.exceptions import NotLoggedInError
+
+        try:
+            pr = self._create_pr(entity_type, request.name, export(), action=request.action)
+            return Result.ok(
+                SubmitResult(
+                    pr_url=pr['html_url'],
+                    pr_number=pr['number'],
+                    message=f"PR #{pr['number']} created for {entity_type} '{request.name}'",
+                )
+            )
         except FileNotFoundError as e:
             return Result.fail(
-                code="FileNotFound", message=str(e), solutions=['Verify the environment exists in your project']
+                code="FileNotFound", message=str(e), solutions=[f'Verify the {entity_type} exists in your project']
             )
         except NotLoggedInError as e:
-            return Result.fail(code="NotLoggedIn", message=str(e), solutions=['Run "adare web login" first'])
-        except (RuntimeError, requests.HTTPError, requests.ConnectionError) as e:
-            log.error(f"Failed to submit environment: {e}")
+            return Result.fail(code="NotLoggedIn", message=str(e), solutions=[_LOGIN_HINT])
+        except (RuntimeError, requests.HTTPError, requests.ConnectionError, requests.Timeout) as e:
+            log.error(f"Failed to submit {entity_type}: {e}")
             return Result.fail(
                 code="SubmitError",
-                message=f"Failed to submit environment: {e}",
+                message=f"Failed to submit {entity_type}: {e}",
                 solutions=['Check your internet connection', 'Verify you are logged in'],
             )
 
-    def precheck_submission(self, entity_type: str, name: str) -> "Result[dict]":
+    def precheck_submission(self, entity_type: str, name: str) -> Result[dict]:
         """Ask the server to classify a *create* submission by name, before any PR.
 
         Lets the CLI warn/guide up front (already-published -> offer a modify PR;
@@ -166,7 +149,7 @@ class SubmitService:
             return Result.fail(
                 code="NotLoggedIn",
                 message=str(e),
-                solutions=['Run "adare web login" first'],
+                solutions=[_LOGIN_HINT],
             )
         except (requests.HTTPError, requests.ConnectionError, requests.Timeout) as e:
             log.error(f"Submission pre-check failed: {e}")
@@ -179,17 +162,8 @@ class SubmitService:
     def _create_pr(self, entity_type: str, name: str, files: dict[str, bytes], action: str = 'create') -> dict:
         """Create a branch, upload files, and open a ``action`` PR in the shared repo."""
         import adare.config.server as config_server
-        from adare.webappaccess.exceptions import NotLoggedInError
-        from adare.webappaccess.gitea_api import GiteaApiClient
-        from adare.webappaccess.login import WebappLogin
 
-        webapp = WebappLogin()
-        user_session = webapp.get_user_session()
-        if not user_session:
-            raise NotLoggedInError(log, message='You must be logged in to submit content')
-
-        gitea_token = user_session['gitea_token']
-        client = GiteaApiClient(config_server.GITEA_URL, gitea_token)
+        client = self._client_factory()
 
         owner = config_server.GITEA_EXPERIMENTS_REPO_OWNER
         repo = config_server.GITEA_EXPERIMENTS_REPO

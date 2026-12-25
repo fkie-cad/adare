@@ -43,15 +43,6 @@ def check_run_request():
     return CheckRunRequest(ulid="01RUN456")
 
 
-@pytest.fixture
-def upload_run_request(tmp_path):
-    from adare.core.dto.web import UploadRunRequest
-
-    # project_path is required: the run lives in that project's database, so the
-    # serializer has to be pointed at it rather than at the global one.
-    return UploadRunRequest(project_path=tmp_path, ulid="01RUN456")
-
-
 class TestWebServiceLogin:
     """Tests for WebService.login()."""
 
@@ -218,21 +209,3 @@ class TestWebServiceCheckRun:
 
         assert result.success is False
         assert result.error.code == "CheckError"
-
-
-class TestWebServiceUploadRun:
-    """Tests for WebService.upload_run()."""
-
-    def test_upload_run_success(self, service, upload_run_request):
-        with patch("adare.webappaccess.upload.publish_experiment_run"):
-            result = service.upload_run(upload_run_request)
-
-        assert result.success is True
-        assert result.data.published is True
-
-    def test_upload_run_failure(self, service, upload_run_request):
-        with patch("adare.webappaccess.upload.publish_experiment_run", side_effect=ConnectionError("upload failed")):
-            result = service.upload_run(upload_run_request)
-
-        assert result.success is False
-        assert result.error.code == "UploadError"

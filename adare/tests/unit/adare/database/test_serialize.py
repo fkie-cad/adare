@@ -297,6 +297,29 @@ class TestRunPayloadShape:
         assert test_event['abstract_test_ulid'] == TEST_REMOTE_ULID
         assert test_event['result'] == {'status': 'success', 'details': 'file found'}
 
+    @pytest.mark.parametrize(
+        ('replacement', 'expected'),
+        [
+            ({'remote_ulid': 'NEW-REMOTE'}, 'NEW-REMOTE'),
+            ({'remote_ulid': None}, TEST_REMOTE_ULID),  # not synced yet
+            ({'remote_ulid': 'OTHER', 'name': 'another_test'}, TEST_REMOTE_ULID),
+        ],
+    )
+    def test_a_test_with_a_new_row_since_the_run_is_uploaded_as_the_experiments_own(
+        self, published_project, replacement, expected
+    ):
+        """A reload gives a changed or shared test a new row, and the sync writes the server ULID there."""
+        from adare.database.models.project_models import AbstractTest, Experiment, TestEvent
+
+        with SerializeApi(published_project) as api:
+            experiment = api._session.query(Experiment).one()
+            old = experiment.abstract_tests[0]
+            values = {'name': old.name, 'testfunction_id': old.testfunction_id, **replacement}
+            experiment.abstract_tests = [AbstractTest(**values)]
+            api._session.commit()
+            event = api._session.query(TestEvent).one()
+            assert api.serialize_event(event)['abstract_test_ulid'] == expected
+
     def test_no_dead_event_types_emitted(self, payload):
         emitted = {e['event_type'] for e in payload['events']}
         assert not emitted & {

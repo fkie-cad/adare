@@ -1,13 +1,16 @@
 # external imports
 # logging
 import logging
+from typing import TYPE_CHECKING
 
-import pandas as pd
 from rich.console import Console
 from rich.layout import Layout
 from rich.rule import ConsoleOptions, Measurement, RenderResult, Rule, cell_len, set_cell_size
 from rich.table import Table
 from rich.text import Text
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +44,8 @@ def timedelta_to_str(delta: "pd.Timedelta | float | int | None") -> str:
     # Structured views pass a duration in seconds (float); Rich DataFrame views
     # pass a pandas Timedelta. Normalize numbers to a Timedelta before formatting.
     if isinstance(delta, (int, float)):
+        import pandas as pd
+
         delta = pd.Timedelta(seconds=delta)
     return str(delta.as_unit('s')) if delta else '...'
 

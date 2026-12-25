@@ -35,6 +35,7 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
@@ -90,6 +91,7 @@ class EventRow:
     loop_iterations_planned: int | None = None  # from the loop start event
     loop_iterations_completed: int | None = None  # from the loop complete event
     loop_actions_executed: int | None = None
+    stopped_execution: bool = False  # a ``stop:`` action whose condition was met
     effect: str | None = None  # automatic effect check of a GUI action (changed | unchanged | ...)
 
     @property
@@ -105,10 +107,14 @@ class LoopSummary:
     iterations_completed: int | None = None
     actions_executed: int | None = None
     completed: bool = False
+    #: A ``stop:`` action ended the playbook inside this loop; that iteration is not among the completed ones
+    stopped: bool = False
 
     @property
     def fully_iterated(self) -> bool:
-        """True when the loop ran every iteration it announced."""
+        """True when the loop ran every iteration it announced, or a ``stop:`` ended it on purpose."""
+        if self.stopped:
+            return True
         if self.iterations_planned is None or self.iterations_completed is None:
             return True
         return self.iterations_completed >= self.iterations_planned
@@ -202,6 +208,10 @@ def build_tally(rows: Iterable[EventRow]) -> ExperimentTally:
             continue
         groups.setdefault(row.group_id, []).append(row)
 
+    # A stop ends the whole playbook, so in such a run the loops that succeeded without
+    # reaching their planned iterations are the ones around it.
+    playbook_stopped = any(row.stopped_execution for rows_of_group in groups.values() for row in rows_of_group)
+
     actions = _Counter()
     tests = _Counter()
     loops: list[LoopSummary] = []
@@ -221,6 +231,7 @@ def build_tally(rows: Iterable[EventRow]) -> ExperimentTally:
                         iterations_completed=complete.loop_iterations_completed if complete else None,
                         actions_executed=complete.loop_actions_executed if complete else None,
                         completed=complete is not None,
+                        stopped=playbook_stopped and _ended_short(start, complete),
                     )
                 )
             continue
@@ -256,6 +267,13 @@ def build_tally(rows: Iterable[EventRow]) -> ExperimentTally:
         unchanged_actions=unchanged,
         loops=tuple(loops),
     )
+
+
+def _ended_short(start: EventRow | None, complete: EventRow | None) -> bool:
+    """A loop that succeeded although it did not reach the iterations it announced."""
+    if start is None or complete is None or not complete.success:
+        return False
+    return (complete.loop_iterations_completed or 0) < (start.loop_iterations_planned or 0)
 
 
 def _group_passed(complete: EventRow | None, *, is_test: bool) -> bool:
@@ -311,6 +329,7 @@ def load_event_rows(session, experiment_run_ulid: str) -> list[EventRow]:
                 loop_iterations_planned=_coerce_int(data.get('iteration_count')),
                 loop_iterations_completed=_coerce_int(data.get('iterations_completed')),
                 loop_actions_executed=_coerce_int(data.get('actions_executed')),
+                stopped_execution=data.get('stopped_execution') is True,
                 effect=data.get('effect') if isinstance(data.get('effect'), str) else None,
             )
         )
@@ -362,3 +381,27 @@ def tally_from_database(project_path: Path, experiment_run_ulid: str) -> Experim
         f"loops {len(tally.loops)} with {tally.iterations_completed} iterations"
     )
     return tally
+
+
+_SUMMARY_COUNTS = (
+    'total_actions',
+    'successful_actions',
+    'failed_actions',
+    'total_tests',
+    'successful_tests',
+    'failed_tests',
+)
+
+
+def summary_arguments(tally: ExperimentTally | None, execution_result) -> dict[str, Any]:
+    """Success and counts for the closing summary of a run (``log_experiment_summary``).
+
+    From the tally when it knows of any execution; else from the playbook's own result,
+    which counts top-level actions only; else, for a run that never got that far, a failure
+    with nothing executed.
+    """
+    success = bool(getattr(execution_result, 'success', False))
+    if tally is not None and tally.has_executions:
+        counts = {name: getattr(tally, name) for name in _SUMMARY_COUNTS}
+        return {'success': success and tally.all_passed, 'breakdown': tally, **counts}
+    return {'success': success, **{name: getattr(execution_result, name, 0) for name in _SUMMARY_COUNTS}}

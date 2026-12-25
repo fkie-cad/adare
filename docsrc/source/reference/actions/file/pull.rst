@@ -19,6 +19,8 @@ Usage Examples
 
 .. code-block:: yaml
 
+   variables:
+     test_file_path: "/home/user/app.log"
    actions:
      - pull:
          src: "{{test_file_path}}"

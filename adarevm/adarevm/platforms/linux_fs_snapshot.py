@@ -13,6 +13,8 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
+DEFAULT_TIMEOUT = 600.0  # seconds
+
 
 class LinuxFSSnapshotException(Exception):
     """Base exception for Linux filesystem snapshot errors."""
@@ -32,12 +34,13 @@ class LinuxFSSnapshot:
     EXCLUDED_PATHS = ['/proc', '/sys', '/dev', '/run']
 
     @staticmethod
-    def get_snapshot(root_path: str = '/') -> dict[str, dict[str, Any]]:
+    def get_snapshot(root_path: str = '/', timeout: float = DEFAULT_TIMEOUT) -> dict[str, dict[str, Any]]:
         """
         Get filesystem snapshot using find command.
 
         Args:
             root_path: Root directory to scan (default: '/')
+            timeout: Seconds until the scan is given up
 
         Returns:
             Dict mapping file paths to metadata in common format:
@@ -56,124 +59,83 @@ class LinuxFSSnapshot:
         Raises:
             LinuxFSSnapshotException: If snapshot collection fails
         """
+        return LinuxFSSnapshot.collect(root_path, timeout)[0]
+
+    @staticmethod
+    def collect(root_path: str = '/', timeout: float = DEFAULT_TIMEOUT) -> tuple[dict[str, dict[str, Any]], int]:
+        """Like ``get_snapshot``, with the number of entries that could not be read as second value."""
+        cmd = LinuxFSSnapshot._build_find_command(root_path)
+        log.debug(f"Executing command: {cmd}")
         try:
-            cmd = LinuxFSSnapshot._build_find_command(root_path)
-            log.debug(f"Executing command: {cmd}")
-
-            # Execute find command
-            result = subprocess.run(
-                cmd,
-                shell=True,
-                capture_output=True,
-                text=True,
-                timeout=600,  # 10 minute timeout
-            )
-
-            if result.returncode != 0 and result.returncode != 1:
-                # Return code 1 is normal (some permission denied errors)
-                log.warning(f"Find command returned code {result.returncode}")
-
-            # Parse output
-            files = {}
-            line_count = 0
-            error_count = 0
-
-            for line in result.stdout.strip().split('\n'):
-                if not line:
-                    continue
-
-                line_count += 1
-
-                try:
-                    path, mtime, atime, ctime, size = LinuxFSSnapshot._parse_line(line)
-
-                    files[path] = {
-                        'size': size,
-                        'mtime': mtime,
-                        'timestamps': {'modified': mtime, 'accessed': atime, 'changed': ctime},
-                    }
-
-                    # Progress logging for large scans
-                    if line_count % 100000 == 0:
-                        log.debug(f"Processed {line_count} files...")
-
-                except ValueError as e:
-                    error_count += 1
-                    if error_count <= 10:  # Only log first 10 errors
-                        log.warning(f"Failed to parse line: {e}")
-                    continue
-
-            log.info(f"Linux snapshot complete: {len(files)} files collected")
-            if error_count > 0:
-                log.warning(f"Skipped {error_count} files due to parsing errors")
-
-            return files
-
+            result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
         except subprocess.TimeoutExpired as e:
             msg = f"Snapshot collection timed out after {e.timeout} seconds"
             log.error(msg)
             raise LinuxFSSnapshotException(msg) from e
-
-        except subprocess.SubprocessError as e:
+        except (OSError, subprocess.SubprocessError) as e:
             msg = f"Failed to execute find command: {e}"
             log.error(msg)
             raise LinuxFSSnapshotException(msg) from e
 
-        except Exception as e:
-            msg = f"Unexpected error during snapshot collection: {e}"
-            log.error(msg)
-            raise LinuxFSSnapshotException(msg) from e
+        # Return code 1 is normal (some permission denied errors)
+        if result.returncode not in (0, 1):
+            log.warning(f"Find command returned code {result.returncode}")
+
+        files = {}
+        skipped = 0
+        for entry in result.stdout.split(b'\0'):
+            if not entry:
+                continue
+            try:
+                path, mtime, atime, ctime, size = LinuxFSSnapshot._parse_entry(entry)
+            except ValueError as e:
+                skipped += 1
+                if skipped <= 10:  # Only log first 10 errors
+                    log.warning(f"Failed to parse entry: {e}")
+                continue
+            files[path] = {
+                'size': size,
+                'mtime': mtime,
+                'timestamps': {'modified': mtime, 'accessed': atime, 'changed': ctime},
+            }
+
+        log.info(f"Linux snapshot complete: {len(files)} files collected")
+        if skipped:
+            log.warning(f"Skipped {skipped} files due to parsing errors")
+        return files, skipped
 
     @staticmethod
-    def _build_find_command(root_path: str = '/') -> str:
+    def _build_find_command(root_path: str = '/') -> list[str]:
+        """The find command that lists all regular files outside the virtual filesystems.
+
+        One entry is ``mtime|atime|ctime|size|path`` and ends with a NUL byte: a path may contain
+        any other character, so it comes last and nothing else can end an entry.
         """
-        Build find command with proper exclusions for virtual filesystems.
-
-        Args:
-            root_path: Root directory to scan
-
-        Returns:
-            Complete find command string
-        """
-        # Build exclusion pattern: \( -path /proc -o -path /sys ... \) -prune -o
-        excludes = ' -o '.join([f'-path {p}' for p in LinuxFSSnapshot.EXCLUDED_PATHS])
-
-        # Find all regular files, excluding virtual filesystems
-        # Output format: path|mtime|atime|ctime|size
-        cmd = f'find {root_path} \\( {excludes} \\) -prune -o -type f -printf "%p|%T@|%A@|%C@|%s\\n" 2>/dev/null'
-
-        return cmd
+        excludes: list[str] = []
+        for path in LinuxFSSnapshot.EXCLUDED_PATHS:
+            excludes += ['-o', '-path', path] if excludes else ['-path', path]
+        listing = ['-type', 'f', '-printf', '%T@|%A@|%C@|%s|%p\\0']
+        return ['find', root_path, '(', *excludes, ')', '-prune', '-o', *listing]
 
     @staticmethod
-    def _parse_line(line: str) -> tuple:
+    def _parse_entry(entry: bytes) -> tuple[str, float, float, float, int]:
         """
-        Parse single line of find output.
+        Parse one entry of the find output into (path, mtime, atime, ctime, size).
 
-        Args:
-            line: Output line in format: path|mtime|atime|ctime|size
-
-        Returns:
-            Tuple of (path, mtime, atime, ctime, size)
+        Bytes of a path that are not UTF-8 are written as ``\\xNN``.
 
         Raises:
-            ValueError: If line format is invalid
+            ValueError: If the format is invalid
         """
-        parts = line.strip().split('|')
-
+        parts = entry.split(b'|', 4)
         if len(parts) != 5:
-            raise ValueError(f"Expected 5 fields, got {len(parts)}: {line[:100]}")
-
-        path, mtime_str, atime_str, ctime_str, size_str = parts
-
+            raise ValueError(f"Expected 5 fields, got {len(parts)}: {entry[:100]!r}")
         try:
-            mtime = float(mtime_str)
-            atime = float(atime_str)
-            ctime = float(ctime_str)
-            size = int(size_str)
+            mtime, atime, ctime = (float(value) for value in parts[:3])
+            size = int(parts[3])
         except ValueError as e:
             raise ValueError(f"Failed to parse numeric fields: {e}") from e
-
-        return (path, mtime, atime, ctime, size)
+        return parts[4].decode('utf-8', errors='backslashreplace'), mtime, atime, ctime, size
 
 
 # Convenience function for command-line execution

@@ -1,13 +1,18 @@
+from __future__ import annotations
+
 # external imports
 import logging
+from typing import TYPE_CHECKING
 
-import pandas as pd
 from rich.panel import Panel
 from rich.table import Table
 
 from adare.frontend.terminal.console import DefaultConsole
 
 # internal imports
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 log = logging.getLogger(__name__)
 
@@ -32,15 +37,6 @@ class ProjectTablePanel:
 def print_project_list(formatter=None, output_file=None, dual_output=False):
     """Print project list in the configured output format."""
 
-    # Get data from database - use global API directly for projects
-    import pandas as pd
-
-    from adare.database.api.base import GlobalDatabaseApi
-    from adare.database.models.global_models import Project
-
-    with GlobalDatabaseApi() as db:
-        projects = pd.read_sql(db._session.query(Project).statement, db._session.bind).map(str)
-
     # Get formatter if not provided
     if formatter is None:
         from adare.run import get_formatter_from_context
@@ -56,6 +52,14 @@ def print_project_list(formatter=None, output_file=None, dual_output=False):
             project_list = [proj.to_dict() for proj in projects_structured]
             formatter.print_or_save({'projects': project_list}, output_file, dual_output)
     else:
+        import pandas as pd
+
+        from adare.database.api.base import GlobalDatabaseApi
+        from adare.database.models.global_models import Project
+
+        with GlobalDatabaseApi() as db:
+            projects = pd.read_sql(db._session.query(Project).statement, db._session.bind).map(str)
+
         # Use existing Rich formatting
         # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
         # the terminal height and silently drops the overflowing rows, which reads

@@ -147,10 +147,6 @@ class BaseVMCreator(ABC):
         date_str = datetime.now().strftime('%Y%m%d')
         return f'{self.os_def.name}-{date_str}'
 
-    def _default_cpus(self) -> int:
-        """Return a reasonable CPU count for a VM based on the host."""
-        return self.os_def.default_cpus or default_host_cpus()
-
     def _print_config_panel(self) -> None:
         """Print a Rich panel summarising the VM configuration."""
         print_vm_config_panel(

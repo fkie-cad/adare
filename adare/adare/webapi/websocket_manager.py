@@ -7,7 +7,7 @@ import logging
 from collections import defaultdict
 from typing import Any
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,9 @@ class WebSocketManager:
         """
         async with self._lock:
             if session_id in self._connections:
-                self._connections[session_id].remove(websocket)
+                # broadcast() may have dropped it already
+                if websocket in self._connections[session_id]:
+                    self._connections[session_id].remove(websocket)
                 if not self._connections[session_id]:
                     del self._connections[session_id]
         logger.info(f"WebSocket disconnected for session {session_id}")
@@ -73,7 +75,7 @@ class WebSocketManager:
         for websocket in connections:
             try:
                 await websocket.send_json(message)
-            except RuntimeError as e:
+            except (RuntimeError, WebSocketDisconnect) as e:
                 logger.warning(f"Failed to send to WebSocket for session {session_id}: {e}")
                 dead_connections.append(websocket)
 

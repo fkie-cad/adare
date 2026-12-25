@@ -13,11 +13,14 @@ log = logging.getLogger(__name__)
 
 
 def __download_json(session: requests.Session, download_url: str, not_found_ignore: bool = False) -> dict:
-    with session.get(download_url) as response:
-        if response.status_code == 200:
-            return response.json()
-        if response.status_code == 404 and not_found_ignore:
-            return dict()
+    try:
+        with session.get(download_url, timeout=config_server.TRANSFER_TIMEOUT) as response:
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code == 404 and not_found_ignore:
+                return dict()
+    except requests.Timeout as e:
+        raise DownloadError(log, f"Error downloading {download_url}: {e}") from e
     raise DownloadError(log, f"Error downloading {download_url} ({response.status_code}, {response.text})")
 
 

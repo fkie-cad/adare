@@ -1,15 +1,16 @@
+from __future__ import annotations
+
 # external imports
 import logging
-from pathlib import Path
+from typing import TYPE_CHECKING
 
-import pandas as pd
 from rich.panel import Panel
 from rich.table import Table
 
 # internal imports
-from adare.database.api.base import GlobalDatabaseApi
-from adare.database.models.global_models import Environment, OsInfo, Vm
-from adare.frontend.terminal.console import DefaultConsole
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 log = logging.getLogger(__name__)
 
@@ -61,63 +62,3 @@ class EnvironmentTablePanel:
                 web_status,
             )
         return Panel(table, title="[b gold3]environments[/b gold3]", border_style="blue", title_align="left")
-
-
-def print_environment_list(formatter=None, output_file=None, dual_output=False):
-    """Print environment list in the configured output format."""
-
-    # Get formatter if not provided
-    if formatter is None:
-        from adare.run import get_formatter_from_context
-
-        formatter, output_file, dual_output = get_formatter_from_context()
-
-    if dual_output or formatter.format_type.value != 'rich':
-        # Use StructuredDataApi for JSON/YAML output
-        from adare.database.api.structured_data import StructuredDataApi
-
-        with StructuredDataApi() as api:
-            environments_structured = api.get_environments_structured()
-            environment_list = [env.to_dict() for env in environments_structured]
-            formatter.print_or_save({'environments': environment_list}, output_file, dual_output)
-    else:
-        # Use GlobalDatabaseApi for Rich terminal output (environments are global resources)
-        with GlobalDatabaseApi() as db:
-            environments = db._session.query(Environment).filter(Environment.is_current).all()
-
-            # Build DataFrame for Rich display
-            data = []
-            for env in environments:
-                vm = db._session.query(Vm).filter_by(id=env.vm_id).first() if env.vm_id else None
-                osinfo = db._session.query(OsInfo).filter_by(id=vm.osinfo_id).first() if vm and vm.osinfo_id else None
-
-                # Get sync status
-                published = 'False'
-                in_request = 'False'
-                if hasattr(env, 'sync_metadata') and env.sync_metadata:
-                    published = str(env.sync_metadata.is_synced)
-                    in_request = str(env.sync_metadata.needs_sync)
-
-                # Same check as ShowService.list_environments: stat the disk a run would
-                # boot, not the environment YAML. None where there is no local path.
-                disk_present = Path(vm.file).is_file() if vm and vm.file and '://' not in vm.file else None
-
-                data.append(
-                    {
-                        'display_name': env.name,
-                        'id': env.id,
-                        'file': env.file or 'N/A',
-                        'vm_name': vm.name if vm else 'No VM',
-                        'osinfo': str(osinfo) if osinfo else 'Unknown',
-                        'published': published,
-                        'in_request': in_request,
-                        'disk_present': disk_present,
-                    }
-                )
-
-            environments_df = pd.DataFrame(data)
-
-        # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
-        # the terminal height and silently drops the overflowing rows, which reads
-        # as "those environments do not exist".
-        DefaultConsole().print(EnvironmentTablePanel(environments_df))

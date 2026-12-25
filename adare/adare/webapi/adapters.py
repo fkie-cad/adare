@@ -55,13 +55,13 @@ def result_to_response[T](result: Result[T]) -> dict[str, Any]:
         result: Result object from ADARE API
 
     Returns:
-        Dict with 'success', 'data', and optional 'error' fields
+        Dict with 'success', 'data', and optional 'warnings' and 'error' fields
     """
     if result.success:
-        return {
-            "success": True,
-            "data": serialize_value(result.data),
-        }
+        response = {"success": True, "data": serialize_value(result.data)}
+        if result.warnings:
+            response["warnings"] = result.warnings
+        return response
     return {
         "success": False,
         "error": {

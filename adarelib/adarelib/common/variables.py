@@ -324,13 +324,6 @@ class Variable:
 
         return cls(value, var_type, description, metadata or {})
 
-    @classmethod
-    def with_metadata(
-        cls, value: Any, var_type: VariableType, metadata: dict[str, Any], description: str = ""
-    ) -> Variable:
-        """Create Variable with explicit type and metadata."""
-        return cls(value, var_type, description, metadata)
-
     @staticmethod
     def _looks_like_regex(value: str) -> bool:
         """Heuristic to detect regex patterns."""
@@ -451,20 +444,6 @@ class Variable:
         except (ValueError, TypeError, OverflowError, OSError) as e:
             raise ValidationError(f"Cannot convert '{value}' to {var_type.value}: {e}") from e
 
-    def to_yaml_tag(self):
-        """Convert Variable back to YAML custom tag for processing."""
-        from adarelib.testset.yaml.customtags import YamlPath, YamlRegexString, YamlString, YamlTimestamp
-
-        tag_mapping = {
-            VariableType.STRING: YamlString,
-            VariableType.REGEX: YamlRegexString,
-            VariableType.TIMESTAMP: YamlTimestamp,
-            VariableType.PATH: YamlPath,
-        }
-
-        tag_class = tag_mapping.get(self.type, YamlString)
-        return tag_class(str(self.value))
-
     def get_string_value(self) -> str:
         """Get string representation for variable substitution."""
         if self.type == VariableType.TIMESTAMP:
@@ -531,16 +510,6 @@ class VariableRegistry:
     def to_dict(self) -> dict[str, Any]:
         """Convert to plain dict for serialization/legacy compatibility."""
         return {name: var.get_string_value() for name, var in self.variables.items()}
-
-    def to_enriched_dict(self) -> dict[str, Any]:
-        """Convert to enriched dict with type and metadata information."""
-        result = {}
-        for name, var in self.variables.items():
-            var_dict = {"type": var.type.value, "value": var.get_string_value(), "metadata": var.metadata}
-            if var.structured_metadata:
-                var_dict["structured_metadata"] = var.structured_metadata.to_dict()
-            result[name] = var_dict
-        return result
 
     def to_execution_context(self, for_tests: bool = False) -> dict[str, Any]:
         """Convert to execution context with smart resolution based on usage.
@@ -617,259 +586,6 @@ class VariableRegistry:
 
         return context
 
-    # Upper bound on the transitive dependency walk below, mirroring the safety limit in
-    # extract_referenced_variables().
-    _MAX_DEPENDENCY_EXPANSION = 200
-
-    def _build_lazy_resolution_context(self, referenced_variables: set) -> dict[str, str]:
-        """Build the context used to resolve nested templates on the lazy (test) path.
-
-        Resolves chained references - ``tool_dir`` -> ``out_dir`` ->
-        ``adare_user_documents`` - in dependency order until a fixed point is reached, so
-        a chain of any depth resolves. Seeding the context with leaf values only left every
-        second-level reference undefined, and Jinja2 renders an undefined name as the empty
-        string, so ``tool_dir`` silently became ``/tool``.
-
-        Variables created at runtime by a ``capture:`` or ``save_timestamp`` action are not
-        in the registry. They neither gate resolution nor raise; they keep resolving to
-        empty here exactly as before, because only the running experiment can supply them.
-
-        Args:
-            referenced_variables: Variable names referenced by the test being resolved
-
-        Returns:
-            Mapping of variable name to fully resolved string value
-
-        Raises:
-            ValidationError: If the referenced variables form a dependency cycle
-        """
-        resolution_context: dict[str, str] = {}
-        pending: dict[str, str] = {}
-
-        # Walk the dependency closure: a referenced variable's own references have to be
-        # resolved too, even when the caller did not list them.
-        to_visit = list(referenced_variables)
-        visited = set()
-        while to_visit and len(visited) < self._MAX_DEPENDENCY_EXPANSION:
-            name = to_visit.pop()
-            if name in visited:
-                continue
-            visited.add(name)
-
-            var = self.variables.get(name)
-            if var is None:
-                # Created at runtime, or a typo - not resolvable here either way.
-                continue
-
-            var_str = var.get_string_value()
-            if '{{' not in var_str:
-                # Leaf value (typically an automatic variable) - usable as-is.
-                resolution_context[name] = var_str
-            elif var.type != VariableType.TIMESTAMP:
-                # Timestamp values get their own parsing in _get_variable_resolved_value(),
-                # so keep them out of the plain string context.
-                pending[name] = var_str
-                to_visit.extend(self._extract_template_variables(var_str))
-
-        if len(visited) >= self._MAX_DEPENDENCY_EXPANSION:
-            log.warning(
-                f"Lazy variable dependency walk hit its limit ({self._MAX_DEPENDENCY_EXPANSION}); "
-                f"some nested references may resolve to empty"
-            )
-
-        # Only names reached by the walk can gate resolution. A dependency outside this set
-        # (runtime-created, or a templated timestamp) must not block, or a resolvable chain
-        # would be misreported as a cycle.
-        gateable = set(pending) | set(resolution_context)
-
-        # Fixed point: a variable becomes resolvable once every gateable dependency has a
-        # value. Each pass resolves at least one variable, so the pass count is bounded by
-        # the number of pending variables.
-        for _ in range(len(pending)):
-            ready = [
-                name
-                for name, var_str in pending.items()
-                if all(
-                    dep in resolution_context for dep in self._extract_template_variables(var_str) if dep in gateable
-                )
-            ]
-            if not ready:
-                break
-            for name in ready:
-                resolution_context[name] = self._resolve_nested_templates(pending.pop(name), resolution_context)
-
-        if pending:
-            # No pass made progress while variables remain: every one of them still waits
-            # on another unresolved variable, which is only possible in a cycle.
-            raise ValidationError(
-                f"Circular variable reference among {sorted(pending)} - each depends on "
-                f"another that is still unresolved, so no resolution order exists. "
-                f"Resolved before the cycle: {sorted(resolution_context)}"
-            )
-
-        return resolution_context
-
-    def to_execution_context_lazy(self, referenced_variables: set = None, for_tests: bool = False) -> dict[str, Any]:
-        """Convert to execution context with lazy resolution - only process referenced variables.
-
-        Args:
-            referenced_variables: Set of variable names that are actually referenced in the test
-            for_tests: If True, uses placeholder resolution for variables with test-specific filters
-        """
-        context = {}
-
-        # If no referenced variables specified, process all (fallback to old behavior)
-        if referenced_variables is None:
-            return self.to_execution_context(for_tests)
-
-        # Track metadata created during this specific call
-        current_call_metadata = {}
-
-        # Build the resolution context for nested template resolution, resolving chained
-        # references in dependency order (see _build_lazy_resolution_context).
-        resolution_context = self._build_lazy_resolution_context(referenced_variables)
-        log.debug(
-            f"Built resolution context with {len(resolution_context)} variables: {list(resolution_context.keys())}"
-        )
-
-        # Only process variables that are actually referenced
-        for name in referenced_variables:
-            if name not in self.variables:
-                log.warning(f"Referenced variable '{name}' not found in registry")
-                continue
-
-            var = self.variables[name]
-
-            if for_tests and self._has_test_specific_filters(var):
-                # For tests with test-specific filters: use placeholder resolution
-                log.debug(f"Variable '{name}' has test-specific filters, using placeholder resolution")
-                # The filter system will create placeholders for this variable
-                # We just use the raw value here, filters handle placeholder creation
-                resolved_value = var.get_string_value()
-            else:
-                # Check if this variable needs special placeholder treatment based on its type/metadata
-                needs_placeholder = False
-
-                # Check for regex variables
-                if var.type == VariableType.REGEX:
-                    needs_placeholder = True
-                    placeholder_type = 'regex'
-
-                # Check for timestamp variables with tolerance
-                elif var.type == VariableType.TIMESTAMP:
-                    has_tolerance = False
-                    if var.structured_metadata and isinstance(var.structured_metadata, TimestampMetadata):
-                        has_tolerance = (
-                            var.structured_metadata.tolerance_upper != 0 or var.structured_metadata.tolerance_lower != 0
-                        )
-                    elif var.metadata and 'tolerance' in var.metadata:
-                        tolerance_val = var.metadata['tolerance']
-                        has_tolerance = tolerance_val is not None and tolerance_val != 0 and tolerance_val != [0, 0]
-
-                    if has_tolerance:
-                        needs_placeholder = True
-                        placeholder_type = 'timestamp'
-
-                if needs_placeholder:
-                    # Create placeholder for special variable types
-                    placeholder_name = f"{name}_resolved"
-                    resolved_value = f"{{{{ {placeholder_name} }}}}"
-
-                    # Create appropriate metadata and track it locally
-                    if placeholder_type == 'regex':
-                        metadata = self._create_regex_metadata(placeholder_name, var, local_only=True)
-                        current_call_metadata[placeholder_name] = metadata
-                        log.debug(f"Created regex placeholder '{placeholder_name}' for variable '{name}'")
-                    elif placeholder_type == 'timestamp':
-                        metadata = self._create_timestamp_tolerance_metadata(placeholder_name, var, local_only=True)
-                        current_call_metadata[placeholder_name] = metadata
-                        log.debug(f"Created tolerance placeholder '{placeholder_name}' for variable '{name}'")
-
-                    # IMPORTANT: Add the RESOLVED value of the placeholder to the context as well
-                    placeholder_value = self._get_variable_resolved_value(var, resolution_context)
-                    context[placeholder_name] = placeholder_value
-                    log.debug(f"Added resolved value for placeholder '{placeholder_name}': '{placeholder_value}'")
-                else:
-                    # For regular variables: full resolution with resolution context
-                    resolved_value = self._get_variable_resolved_value(var, resolution_context)
-
-            context[name] = resolved_value
-            log.debug(f"Lazy resolved variable '{name}' to '{resolved_value}' (for_tests={for_tests})")
-
-        # Only add metadata that was created during this specific call
-        if current_call_metadata:
-            context['_VARIABLE_METADATA'] = current_call_metadata
-            log.debug(
-                f"Added {len(current_call_metadata)} lazy-generated placeholders for this test: {list(current_call_metadata.keys())}"
-            )
-
-        return context
-
-    def extract_referenced_variables(self, data: Any) -> set:
-        """Extract all variable names that are referenced in the data structure.
-
-        This scans through the data structure looking for Jinja2 template references
-        like {{variable_name}} to determine which variables are actually used.
-        Also recursively resolves dependencies when variable values contain other variables.
-
-        Args:
-            data: The data structure to scan for variable references
-
-        Returns:
-            Set of variable names including all nested dependencies
-        """
-        referenced_vars = set()
-
-        def _scan_for_variables(obj):
-            if isinstance(obj, str):
-                # Look for {{variable_name}} patterns
-                variable_pattern = r'\{\{\s*(\w+)(?:\s*\|[^}]*)?\s*\}\}'
-                matches = re.findall(variable_pattern, obj)
-                for match in matches:
-                    referenced_vars.add(match)
-            elif isinstance(obj, dict):
-                for value in obj.values():
-                    _scan_for_variables(value)
-            elif isinstance(obj, list):
-                for item in obj:
-                    _scan_for_variables(item)
-
-        _scan_for_variables(data)
-
-        # Recursively resolve variable dependencies
-        all_vars = set(referenced_vars)
-        to_process = list(referenced_vars)
-        visited = set()
-        max_depth = 20  # Safety limit for circular references
-        depth = 0
-
-        while to_process and depth < max_depth:
-            var_name = to_process.pop(0)
-            if var_name in visited:
-                continue
-            visited.add(var_name)
-            depth += 1
-
-            # Get variable from registry
-            var = self.variables.get(var_name)
-            if not var:
-                continue
-
-            # Extract nested template references from variable value
-            var_value_str = var.get_string_value()
-            if '{{' in var_value_str:
-                nested_vars = self._extract_template_variables(var_value_str)
-                for nested_var in nested_vars:
-                    if nested_var not in all_vars:
-                        all_vars.add(nested_var)
-                        to_process.append(nested_var)
-
-        if depth >= max_depth:
-            log.warning(f"Variable dependency resolution hit max depth ({max_depth}), possible circular reference")
-
-        log.debug(f"Extracted {len(all_vars)} variables including dependencies: {all_vars}")
-        return all_vars
-
     def _extract_template_variables(self, template_str: str) -> set:
         """Extract variable names from a template string.
 
@@ -883,24 +599,16 @@ class VariableRegistry:
         matches = re.findall(variable_pattern, template_str)
         return set(matches)
 
-    def _create_regex_metadata(self, placeholder_name: str, var: Variable, local_only: bool = False):
-        """Create placeholder metadata for regex variable."""
-        # Get regex pattern value
+    def _create_regex_metadata(self, placeholder_name: str, var: Variable) -> None:
+        """Store the placeholder metadata of a regex variable."""
         regex_pattern = var.get_string_value()
 
-        # Create metadata in same format as existing placeholder system
+        # Same format as the placeholder system
         metadata = {'raw_value': regex_pattern, 'resolved_value': regex_pattern, 'type': 'regex'}
-
-        if not local_only:
-            # Store globally (original behavior)
-            if not hasattr(self, '_placeholder_metadata'):
-                self._placeholder_metadata = {}
-            self._placeholder_metadata[placeholder_name] = metadata
-            log.debug(f"Created global metadata for regex placeholder '{placeholder_name}': pattern='{regex_pattern}'")
-        else:
-            log.debug(f"Created local metadata for regex placeholder '{placeholder_name}': pattern='{regex_pattern}'")
-
-        return metadata
+        if not hasattr(self, '_placeholder_metadata'):
+            self._placeholder_metadata = {}
+        self._placeholder_metadata[placeholder_name] = metadata
+        log.debug(f"Created metadata for regex placeholder '{placeholder_name}': pattern='{regex_pattern}'")
 
     def _create_timestamp_tolerance_metadata(self, placeholder_name: str, var: Variable, local_only: bool = False):
         """Create placeholder metadata for timestamp variable with tolerance."""
@@ -1185,19 +893,6 @@ class VariableRegistry:
         # Add checks for other variable types as they're implemented
         return False
 
-    def _has_variable_level_metadata(self, var: Variable) -> bool:
-        """Check if variable has variable-level metadata (timezone, format)."""
-        if not var.structured_metadata:
-            return False
-
-        # For timestamp variables, check for variable-level filters
-        if var.type == VariableType.TIMESTAMP:
-            if isinstance(var.structured_metadata, TimestampMetadata):
-                return var.structured_metadata.timezone or var.structured_metadata.format_str
-
-        # Add checks for other variable types as they're implemented
-        return False
-
     def get_all_jinja_filters(self) -> dict[str, Any]:
         """Collect all Jinja2 filters based on variable types (not just existing metadata)."""
         all_filters = {}
@@ -1250,8 +945,3 @@ class VariableRegistry:
                 registry.add(name, Variable.auto_infer(value))
 
         return registry
-
-
-def parse_variables(var_dict: dict[str, Any]) -> VariableRegistry:
-    """Parse mixed format variables into a VariableRegistry."""
-    return VariableRegistry.from_dict(var_dict)

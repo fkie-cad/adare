@@ -6,7 +6,6 @@ They are internal to the dev package (prefixed with underscore).
 """
 
 import logging
-import threading
 from pathlib import Path
 
 from adare.console import print_error_message
@@ -93,35 +92,24 @@ def _resolve_session_id(session_id: str | None, project_directory: Path | None =
         exit(1)
 
 
+# The console whose listeners run; a dev command has one.
+_console_ulid: str | None = None
+
+
 def _start_event_listeners(console_ulid: str) -> None:
-    """Start event coordinator and CLI listener for flow console integration."""
-    from adare.backend.events.coordinator import start_stage_coordinator
-    from adare.backend.events.listener import event_listener_cli
+    """Show the events of a dev command on its flow console. A dev session stores none in a database."""
+    from adare.backend.experiment.event_listeners import start_event_listeners
 
-    # Start coordinator
-    start_stage_coordinator()
-    log.debug("Stage event coordinator started")
-
-    # Start CLI listener in background thread
-    cli_ready_event = threading.Event()
-
-    def cli_wrapper():
-        cli_ready_event.set()
-        event_listener_cli(console_ulid)
-
-    cli_thread = threading.Thread(target=cli_wrapper, daemon=True)
-    cli_thread.start()
-
-    # Wait for listener ready
-    if not cli_ready_event.wait(timeout=5.0):
-        raise RuntimeError("CLI event listener failed to start")
-
-    log.debug("Event listeners started")
+    global _console_ulid
+    _console_ulid = console_ulid
+    start_event_listeners(console_ulid, db=False)
 
 
 def _stop_event_listeners() -> None:
-    """Stop event coordinator."""
-    from adare.backend.events.coordinator import stop_stage_coordinator
+    """Handle the events that are still queued, then end the listeners."""
+    from adare.backend.experiment.event_listeners import stop_event_listeners
 
-    stop_stage_coordinator()
-    log.debug("Event listeners stopped")
+    global _console_ulid
+    if _console_ulid is not None:
+        stop_event_listeners(_console_ulid)
+        _console_ulid = None

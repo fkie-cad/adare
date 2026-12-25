@@ -173,7 +173,6 @@ known-first-party = ["adare", "adarelib", "adarevm"]
 # Star re-exports kept for backwards compatibility.
 "adare/adare/types/__init__.py" = ["F403", "F405"]
 "adare/adare/logger/__init__.py" = ["F403"]
-"adare/adare/frontend/interactive/dev_server.py" = ["F403"]
 
 [tool.mypy]
 python_version = "3.13"

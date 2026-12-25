@@ -9,6 +9,7 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
+from adare.backend.devmode.vm_state_checker import vm_running_state
 from adare.backend.experiment.exceptions import ExperimentException
 from adare.backend.experiment.runctx import ExperimentConfig, ExperimentRunCtx
 from adare.backend.experiment.stagectxmanager import StageCtxManager
@@ -26,6 +27,33 @@ from adare.types.stages import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def _remove_qemu_vm(vm_name: str) -> list[str]:
+    """Remove a session's QEMU instance: domain, overlay, varstore, vTPM copy, config and instance row.
+
+    The helpers below only log a domain or file they cannot remove, so the result is checked.
+
+    Returns:
+        What is still there; empty when the VM is gone
+    """
+    from adare.backend.vm.run_instances import remove_qemu_run_instance
+    from adare.hypervisor.qemu.mixins.configuration import get_qemu_disk_dir
+
+    if vm_running_state(vm_name, 'qemu') is None:
+        # The VM may be running and could not be stopped: do not delete its disks under it.
+        return [f"libvirt could not be asked about VM '{vm_name}'; its disks were kept"]
+    try:
+        remove_qemu_run_instance(vm_name)
+    except (OSError, DatabaseError) as e:
+        return [f"VM removal failed: {e}"]
+
+    failures = []
+    if vm_running_state(vm_name, 'qemu') is not False:
+        failures.append(f"VM '{vm_name}' is (or may be) still running")
+    if left := sorted(path.name for path in get_qemu_disk_dir().glob(f'{vm_name}-overlay-*')):
+        failures.append(f"VM disk files could not be deleted: {', '.join(left)}")
+    return failures
 
 
 class DevModeLifecycleMixin:
@@ -402,7 +430,7 @@ class DevModeLifecycleMixin:
             log.error(f"Error during session shutdown: {e}", exc_info=True)
             self.is_running = False
 
-    async def stop_and_remove(self) -> None:
+    async def stop_and_remove(self) -> list[str]:
         """
         Stop dev mode session and remove ALL resources.
 
@@ -413,12 +441,14 @@ class DevModeLifecycleMixin:
         - Removes experiment run directory
         - Removes fake experiment run from DB
         - Database session/checkpoint cleanup handled by service layer
+
+        Returns:
+            What could not be removed; empty when everything is gone. The caller must keep
+            the session's database row otherwise: it is the only pointer to what is left.
         """
+        cleanup_failures: list[str] = []
         try:
             log.info(f"Stopping and removing session {self.session_id} with full cleanup")
-
-            # Track cleanup failures for better error reporting
-            cleanup_failures = []
 
             if self.experiment_ctx:
                 from adare.backend.experiment.run import (
@@ -483,17 +513,7 @@ class DevModeLifecycleMixin:
                     # 5. Destroy VM (undefine domain + delete disks)
                     is_qemu = getattr(self.vm_manager, 'hypervisor_type', None) == 'qemu'
                     if is_qemu and self.experiment_ctx.vm_name:
-                        # Run-scoped instance: domain, overlay, varstore, vTPM copy,
-                        # config and instance row in one go.
-                        from adare.backend.vm.run_instances import remove_qemu_run_instance
-
-                        try:
-                            remove_qemu_run_instance(self.experiment_ctx.vm_name)
-                            log.info(f"VM '{self.experiment_ctx.vm_name}' removed")
-                        except (OSError, DatabaseError) as e:
-                            error_msg = f"VM removal failed: {e}"
-                            log.error(error_msg)
-                            cleanup_failures.append(error_msg)
+                        cleanup_failures.extend(_remove_qemu_vm(self.experiment_ctx.vm_name))
                     elif self.vm_manager and self.experiment_ctx.vm:
                         try:
                             result = await vm.destroy(silent=False)
@@ -554,6 +574,9 @@ class DevModeLifecycleMixin:
             # is logged so the session can still be marked as not running.
             log.error(f"Error during session removal: {e}", exc_info=True)
             self.is_running = False
+            cleanup_failures.append(f"Unexpected error: {e}")
+
+        return cleanup_failures
 
     async def stop(self, cleanup: bool = True) -> None:
         """

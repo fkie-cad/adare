@@ -162,8 +162,8 @@ class DomainXMLBuilder:
         self._num_virtiofs = len(self._virtiofs_shares)
         self._pci = PCIBusAllocator(self._is_q35, num_virtiofs_devices=self._num_virtiofs)
 
-        self._domain: ET.Element | None = None
-        self._devices: ET.Element | None = None
+        self._domain = ET.Element('domain')  # both replaced by build()
+        self._devices = ET.Element('devices')
 
     def build(self) -> str:
         """Build and return the complete domain XML string."""

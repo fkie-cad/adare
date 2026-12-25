@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from adare.hypervisor.base.models import CommandResult
 from adare.hypervisor.qemu.guest_clock import GuestClockError, read_guest_time, read_guest_utc_offset
+from adare.hypervisor.qemu.powershell import ps_quote as _ps_quote
 
 from .guest_file_proxy import is_not_found_error
 from .vm_operation_proxy import VMOperationProxy
@@ -20,9 +21,36 @@ from .vm_operation_proxy import VMOperationProxy
 log = logging.getLogger(__name__)
 
 
-def _ps_quote(value: str) -> str:
-    """PowerShell single-quoted string literal (no expansion; ``'`` is doubled)."""
-    return "'" + value.replace("'", "''") + "'"
+_WINDOWS_TIMES = (
+    '"MTIME:" + (Get-Date $f.LastWriteTimeUtc -UFormat "%s"); '
+    '"ATIME:" + (Get-Date $f.LastAccessTimeUtc -UFormat "%s"); '
+    '"CTIME:" + (Get-Date $f.CreationTimeUtc -UFormat "%s")'
+)
+
+
+def _stat_command(guest_path: str, *fields: str) -> str:
+    """GNU ``stat`` printing each ``LABEL:%x`` field on a line of its own (names may contain spaces)."""
+    return f'stat -c {shlex.quote(chr(10).join(fields))} -- {shlex.quote(guest_path)}'
+
+
+def _labelled_lines(output: str) -> dict[str, str]:
+    """``LABEL:value`` lines as a dict; only the first ``:`` separates, so values may contain more."""
+    pairs = (line.partition(':') for line in output.splitlines() if ':' in line)
+    return {label.strip().upper(): value.strip() for label, _, value in pairs}
+
+
+def _ownership(lines: dict[str, str]) -> dict[str, str]:
+    names = {'permissions': 'PERM', 'owner': 'OWNER', 'group': 'GROUP'}
+    return {name: lines[label] for name, label in names.items() if label in lines}
+
+
+def _numbers(lines: dict[str, str], **types) -> dict:
+    """The named fields converted with their type; missing or malformed ones are left out."""
+    numbers = {}
+    for name, convert in types.items():
+        with contextlib.suppress(KeyError, ValueError):
+            numbers[name] = convert(lines[name.upper()])
+    return numbers
 
 
 # .NET RegistryValueKind -> the canonical REG_* names the guest agent reports.
@@ -139,12 +167,12 @@ class GuestCommandProxy(VMOperationProxy):
             Service status string (e.g. 'active', 'inactive', 'running', 'stopped')
         """
         if self.is_windows:
-            cmd = f'(Get-Service -Name "{service_name}" -ErrorAction SilentlyContinue).Status'
+            cmd = f'(Get-Service -Name {_ps_quote(service_name)} -ErrorAction SilentlyContinue).Status'
             result = await self.run(cmd, silent=True)
             return result.stdout.strip().lower() if result.returncode == 0 else 'unknown'
-        cmd = f"systemctl is-active '{service_name}' 2>/dev/null || echo unknown"
-        result = await self.run(cmd, silent=True)
-        return result.stdout.strip()
+        # is-active prints the state and fails for every state but 'active'
+        result = await self.run(f'systemctl is-active -- {shlex.quote(service_name)} 2>/dev/null', silent=True)
+        return result.stdout.strip() or 'unknown'
 
     async def get_user_info(self, username: str) -> dict | None:
         """The account ``username`` as ``{'uid': int, 'home': str}``, or ``None`` if there is none.
@@ -200,50 +228,20 @@ class GuestCommandProxy(VMOperationProxy):
         Returns:
             Dict with keys: permissions, owner, group, size, mtime, atime, ctime
         """
-        stat_info = {}
-
         if self.is_windows:
-            cmd = (
-                f'$f = Get-Item -LiteralPath "{guest_path}" -Force; '
-                f'"SIZE:" + $f.Length; '
-                f'"MTIME:" + (Get-Date $f.LastWriteTimeUtc -UFormat "%s"); '
-                f'"ATIME:" + (Get-Date $f.LastAccessTimeUtc -UFormat "%s"); '
-                f'"CTIME:" + (Get-Date $f.CreationTimeUtc -UFormat "%s")'
-            )
+            cmd = f'$f = Get-Item -LiteralPath {_ps_quote(guest_path)} -Force; "SIZE:" + $f.Length; {_WINDOWS_TIMES}'
         else:
-            cmd = f"stat -c 'PERM:%a OWNER:%U GROUP:%G SIZE:%s MTIME:%Y ATIME:%X CTIME:%Z' '{guest_path}'"
+            cmd = _stat_command(
+                guest_path, 'PERM:%a', 'OWNER:%U', 'GROUP:%G', 'SIZE:%s', 'MTIME:%Y', 'ATIME:%X', 'CTIME:%Z'
+            )
 
         result = await self.run(cmd, silent=True)
         if result.returncode != 0:
             log.warning(f"GuestCommandProxy: stat failed for {guest_path}: {result.stderr}")
-            return stat_info
+            return {}
 
-        output = result.stdout.strip()
-        for part in output.replace('\n', ' ').split():
-            if ':' not in part:
-                continue
-            key, _, value = part.partition(':')
-            key = key.lower()
-            if key in ('perm', 'permissions'):
-                stat_info['permissions'] = value
-            elif key == 'owner':
-                stat_info['owner'] = value
-            elif key == 'group':
-                stat_info['group'] = value
-            elif key == 'size':
-                with contextlib.suppress(ValueError):
-                    stat_info['size'] = int(value)
-            elif key == 'mtime':
-                with contextlib.suppress(ValueError):
-                    stat_info['mtime'] = float(value)
-            elif key == 'atime':
-                with contextlib.suppress(ValueError):
-                    stat_info['atime'] = float(value)
-            elif key == 'ctime':
-                with contextlib.suppress(ValueError):
-                    stat_info['ctime'] = float(value)
-
-        return stat_info
+        lines = _labelled_lines(result.stdout)
+        return _ownership(lines) | _numbers(lines, size=int, mtime=float, atime=float, ctime=float)
 
     async def registry_key_exists(self, key_path: str) -> bool:
         """Check if a Windows registry key exists.
@@ -254,8 +252,8 @@ class GuestCommandProxy(VMOperationProxy):
         Returns:
             True if registry key exists
         """
-        ps_path = self._to_powershell_registry_path(key_path)
-        cmd = f'if (Test-Path "Registry::{ps_path}") {{ echo "EXISTS" }} else {{ echo "MISSING" }}'
+        ps_path = _ps_quote(f'Registry::{self._to_powershell_registry_path(key_path)}')
+        cmd = f'if (Test-Path {ps_path}) {{ echo "EXISTS" }} else {{ echo "MISSING" }}'
         result = await self.run(cmd, silent=True)
         return 'EXISTS' in result.stdout
 
@@ -278,10 +276,10 @@ class GuestCommandProxy(VMOperationProxy):
         Raises:
             RuntimeError: the guest's answer could not be read
         """
-        ps_path = self._to_powershell_registry_path(key_path)
+        ps_path = _ps_quote(f'Registry::{self._to_powershell_registry_path(key_path)}')
         cmd = (
             f'try {{ '
-            f'$key = Get-Item -LiteralPath "Registry::{ps_path}" -ErrorAction Stop; '
+            f'$key = Get-Item -LiteralPath {ps_path} -ErrorAction Stop; '
             f'if ($key.GetValueNames() -notcontains {_ps_quote(value_name)}) {{ echo "NOTFOUND" }} else {{ '
             f'$kind = $key.GetValueKind({_ps_quote(value_name)}); '
             f'$raw = $key.GetValue({_ps_quote(value_name)}, $null, '
@@ -325,29 +323,19 @@ class GuestCommandProxy(VMOperationProxy):
             RuntimeError: the path could not be examined for another reason
         """
         if self.is_windows:
-            cmd = f'$acl = Get-Acl -LiteralPath "{guest_path}"; "OWNER:" + $acl.Owner; "GROUP:" + $acl.Group'
+            cmd = (
+                f'$acl = Get-Acl -LiteralPath {_ps_quote(guest_path)} -ErrorAction Stop; '
+                f'"OWNER:" + $acl.Owner; "GROUP:" + $acl.Group'
+            )
         else:
-            cmd = f"stat -c 'PERM:%a OWNER:%U GROUP:%G' '{guest_path}'"
+            cmd = _stat_command(guest_path, 'PERM:%a', 'OWNER:%U', 'GROUP:%G')
 
         result = await self.run(cmd, silent=True)
-        info = {}
         if result.returncode != 0:
             log.warning(f"GuestCommandProxy: get_file_permissions failed for {guest_path}: {result.stderr}")
             raise_for_stat_failure(guest_path, result)
 
-        for part in result.stdout.strip().replace('\n', ' ').split():
-            if ':' not in part:
-                continue
-            key, _, value = part.partition(':')
-            key = key.upper()
-            if key == 'PERM':
-                info['permissions'] = value
-            elif key == 'OWNER':
-                info['owner'] = value
-            elif key == 'GROUP':
-                info['group'] = value
-
-        return info
+        return _ownership(_labelled_lines(result.stdout))
 
     async def get_file_timestamps(self, guest_path: str) -> dict:
         """Get file timestamp information from guest.
@@ -363,31 +351,16 @@ class GuestCommandProxy(VMOperationProxy):
             RuntimeError: the path could not be examined for another reason
         """
         if self.is_windows:
-            cmd = (
-                f'$f = Get-Item -LiteralPath "{guest_path}" -Force; '
-                f'"MTIME:" + (Get-Date $f.LastWriteTimeUtc -UFormat "%s"); '
-                f'"ATIME:" + (Get-Date $f.LastAccessTimeUtc -UFormat "%s"); '
-                f'"CTIME:" + (Get-Date $f.CreationTimeUtc -UFormat "%s")'
-            )
+            cmd = f'$f = Get-Item -LiteralPath {_ps_quote(guest_path)} -Force; {_WINDOWS_TIMES}'
         else:
-            cmd = f"stat -c 'MTIME:%Y ATIME:%X CTIME:%Z' '{guest_path}'"
+            cmd = _stat_command(guest_path, 'MTIME:%Y', 'ATIME:%X', 'CTIME:%Z')
 
         result = await self.run(cmd, silent=True)
-        timestamps = {}
         if result.returncode != 0:
             log.warning(f"GuestCommandProxy: get_file_timestamps failed for {guest_path}: {result.stderr}")
             raise_for_stat_failure(guest_path, result)
 
-        for part in result.stdout.strip().replace('\n', ' ').split():
-            if ':' not in part:
-                continue
-            key, _, value = part.partition(':')
-            key = key.lower()
-            if key in ('mtime', 'atime', 'ctime'):
-                with contextlib.suppress(ValueError):
-                    timestamps[key] = float(value)
-
-        return timestamps
+        return _numbers(_labelled_lines(result.stdout), mtime=float, atime=float, ctime=float)
 
     @staticmethod
     def _to_powershell_registry_path(key_path: str) -> str:

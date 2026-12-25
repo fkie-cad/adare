@@ -13,7 +13,6 @@ handling MFT fragmentation via data run parsing.
 import logging
 import platform
 import struct
-import sys
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -392,6 +391,23 @@ class MFTParser:
             return data
 
     @staticmethod
+    def unnamed_data_size(data: bytes, attr_offset: int, attr_length: int) -> int | None:
+        """Size of the file content from a $DATA attribute; None for a named (alternate) stream.
+
+        The size in $FILE_NAME is no substitute: NTFS updates it only on renames and the like,
+        so it is often 0 or outdated.
+        """
+        name_length = data[attr_offset + 9]
+        if name_length:
+            return None
+        if data[attr_offset + 8] == 0:  # resident: the content length
+            return struct.unpack_from('<I', data, attr_offset + 16)[0]
+        first_vcn = struct.unpack_from('<Q', data, attr_offset + 0x10)[0]
+        if attr_length < 0x38 or first_vcn != 0:  # only the first extent carries the sizes
+            return None
+        return struct.unpack_from('<Q', data, attr_offset + 0x30)[0]
+
+    @staticmethod
     def parse_mft_entry(data: bytes, record_number: int) -> MFTRecord | None:
         """Parse a single 1024-byte MFT entry.
 
@@ -423,6 +439,7 @@ class MFTParser:
             timestamps_found = False
             filename_found = False
             current_namespace_priority = -1
+            data_size = None
 
             while attr_offset + 16 <= used_size:
                 attr_type = struct.unpack('<I', data[attr_offset : attr_offset + 4])[0]
@@ -436,6 +453,9 @@ class MFTParser:
                     break
 
                 non_resident = struct.unpack('<B', data[attr_offset + 8 : attr_offset + 9])[0]
+
+                if attr_type == ATTR_DATA and data_size is None:
+                    data_size = MFTParser.unnamed_data_size(data, attr_offset, attr_length)
 
                 if non_resident == 0:  # Resident attribute
                     content_length = struct.unpack('<I', data[attr_offset + 16 : attr_offset + 20])[0]
@@ -478,6 +498,8 @@ class MFTParser:
 
                 attr_offset += attr_length
 
+            if data_size is not None:
+                record.file_size = data_size
             if timestamps_found and filename_found:
                 return record
             return None
@@ -623,55 +645,20 @@ def reconstruct_paths_memoized(
 
     Args:
         records: Dict of record_number -> MFTRecord
-        root_path_filter: Optional filter (e.g., C:\\Windows)
+        root_path_filter: Optional filter (e.g., C:\\Windows). A path without a drive is
+            below ``C:``, so ``/`` (the host's default root) means the whole volume.
 
     Returns:
         Dict mapping full paths to metadata
     """
     path_cache: dict[int, str | None] = {}
 
-    # Guard against very deep directory trees
-    old_limit = sys.getrecursionlimit()
-    sys.setrecursionlimit(max(old_limit, 10000))
-
-    def get_path(record_num: int, depth: int = 0) -> str | None:
-        if record_num in path_cache:
-            return path_cache[record_num]
-
-        if record_num not in records:
-            path_cache[record_num] = None
-            return None
-
-        record = records[record_num]
-
-        # Root directory
-        if record.record_number == MFT_ROOT_RECORD:
-            path_cache[record_num] = "C:"
-            return "C:"
-
-        # Iterative fallback for very deep paths
-        if depth > 5000:
-            return _get_path_iterative(record_num, records, path_cache)
-
-        parent_ref = record.parent_ref
-        if parent_ref is None:
-            full_path = f"C:\\{record.filename}"
-            path_cache[record_num] = full_path
-            return full_path
-
-        parent_path = get_path(parent_ref, depth + 1)
-        if parent_path is None:
-            full_path = f"C:\\{record.filename}"
-        else:
-            full_path = f"{parent_path}\\{record.filename}"
-
-        path_cache[record_num] = full_path
-        return full_path
-
     # Normalize filter
     filter_normalized = None
     if root_path_filter:
-        filter_normalized = root_path_filter.replace('/', '\\')
+        filter_normalized = root_path_filter.replace('/', '\\').upper()
+        if filter_normalized.startswith('\\'):
+            filter_normalized = f'C:{filter_normalized}'
         if not filter_normalized.endswith('\\'):
             filter_normalized += '\\'
 
@@ -684,14 +671,13 @@ def reconstruct_paths_memoized(
         if record.record_number == MFT_ROOT_RECORD:
             continue
 
-        full_path = get_path(record_num)
+        full_path = _get_path(record_num, records, path_cache)
         if full_path is None:
             continue
 
         # Apply path filter
-        if filter_normalized:
-            if not full_path.upper().startswith(filter_normalized.upper()):
-                continue
+        if filter_normalized and not full_path.upper().startswith(filter_normalized):
+            continue
 
         result[full_path] = {
             'size': record.file_size,
@@ -704,18 +690,15 @@ def reconstruct_paths_memoized(
             },
         }
 
-    # Restore recursion limit
-    sys.setrecursionlimit(old_limit)
-
     return result
 
 
-def _get_path_iterative(
+def _get_path(
     record_num: int,
     records: dict[int, MFTRecord],
     path_cache: dict[int, str | None],
 ) -> str | None:
-    """Iterative fallback for very deep directory trees."""
+    """Full path of a record. Iterative: parents can be nested deeply or, in a damaged MFT, in a cycle."""
     chain = []
     current = record_num
     visited = set()

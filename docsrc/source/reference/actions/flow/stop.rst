@@ -80,7 +80,9 @@ Notes
 -----
 
 - Without a condition, stop always executes
-- When condition is true, playbook execution halts immediately
+- When condition is true, playbook execution halts immediately, also from inside a ``loop``
+  or ``block``
+- Tests declared in the playbook do not run after a stop
 - Exactly one operator must be specified per condition
 - Conditions evaluated on host machine
 

@@ -117,57 +117,6 @@ def exec_vm_delete_snapshot(arguments):
         handle_api_error(result)
 
 
-def exec_vm_clear_all(arguments):
-    """Clear all VMs from the system using AdareAPI."""
-    from adare.frontend.terminal.vm_cleanup import print_vm_clear_all_confirmation, print_vm_clear_all_results
-
-    if not arguments.force:
-        print_vm_clear_all_confirmation()
-        return
-
-    api = AdareAPI()
-    result = api.vm.clear_all(force=arguments.force)
-
-    if result.success:
-        # Convert VmClearResult to dict format expected by print function
-        results = {
-            'deleted_count': result.data.deleted_count,
-            'deleted_vms': result.data.deleted_vms,
-            'failed_count': result.data.failed_count,
-            'failed_vms': result.data.failed_vms,
-        }
-        print_vm_clear_all_results(results)
-    else:
-        handle_api_error(result)
-
-
-def exec_vm_clear_by_environment(arguments):
-    """Clear VMs associated with a specific environment using AdareAPI."""
-    from adare.frontend.terminal.vm_cleanup import (
-        print_vm_clear_environment_confirmation,
-        print_vm_clear_environment_results,
-    )
-
-    if not arguments.force:
-        print_vm_clear_environment_confirmation(arguments.environment_ulid)
-        return
-
-    api = AdareAPI()
-    result = api.vm.clear_by_environment(arguments.environment_ulid, force=arguments.force)
-
-    if result.success:
-        # Convert VmClearResult to dict format expected by print function
-        results = {
-            'deleted_count': result.data.deleted_count,
-            'deleted_vms': result.data.deleted_vms,
-            'failed_count': result.data.failed_count,
-            'failed_vms': result.data.failed_vms,
-        }
-        print_vm_clear_environment_results(results, arguments.environment_ulid)
-    else:
-        handle_api_error(result)
-
-
 def exec_vm_watch(arguments):
     """Open a running VM's live screen in the browser via VirtualSpice.
 
@@ -336,20 +285,6 @@ async def _run_vm_test(arguments):
 # ==========================================
 
 
-def exec_vm_list_instances(arguments):
-    """List all VM instances in the system."""
-    from adare.frontend.terminal.vm_instances import print_vm_instances_list
-
-    print_vm_instances_list()
-
-
-def exec_vm_instance_info(arguments):
-    """Get detailed information about a specific VM instance."""
-    from adare.frontend.terminal.vm_instances import print_vm_instance_info
-
-    print_vm_instance_info(arguments.instance_id)
-
-
 def _clear_results_dict(data) -> dict:
     """VmClearResult -> the dict the cleanup printers expect."""
     return {
@@ -509,24 +444,6 @@ def _fmt_size(num_bytes: int) -> str:
     return f"{size:.1f} TiB"
 
 
-def _physical_size(path: Path) -> int:
-    """On-disk footprint of ``path`` in bytes.
-
-    Uses allocated blocks (st_blocks * 512) so a CoW-cloned base that shares
-    blocks with its template reports its true reclaimable cost, not its logical
-    size. Falls back to st_size where st_blocks is unavailable (e.g. some
-    non-POSIX filesystems).
-    """
-    try:
-        st = path.stat()
-    except OSError:
-        return 0
-    blocks = getattr(st, 'st_blocks', None)
-    if blocks is None:
-        return st.st_size
-    return blocks * 512
-
-
 def _live_recipe_base_hashes() -> set[str]:
     """Short base hashes still wanted by some registered recipe environment.
 
@@ -658,6 +575,13 @@ def exec_vm_prune(arguments):
         find_stale_sockets,
         get_qemu_disk_dir,
     )
+    from adare.services.vm_prune import (
+        OrphanDisks,
+        delete_files,
+        find_orphan_disks,
+        find_stale_recipe_bases,
+        physical_size,
+    )
 
     dry_run = getattr(arguments, 'dry_run', True)
     include_sockets = getattr(arguments, 'sockets', False)
@@ -678,62 +602,13 @@ def exec_vm_prune(arguments):
         for instance in api.get_all_vm_instances():
             referenced.add(instance.instance_name)
 
-    disk_dir = get_qemu_disk_dir()
-
-    # 2. Scan for orphaned base disks + their nvram siblings.
-    orphan_files: list[Path] = []
-    seen: set[Path] = set()
-
-    def _add(path: Path):
-        if path.exists() and path not in seen:
-            seen.add(path)
-            orphan_files.append(path)
-
-    for base_file in sorted(disk_dir.glob('*-base.qcow2')):
-        name = base_file.name
-        # Final backstop: never touch overlay/dev artifacts.
-        if '-overlay-' in name or '-dev-' in name:
-            continue
-        stem = name[: -len('-base.qcow2')]
-        if stem in referenced:
-            continue  # still referenced — keep
-        _add(base_file)
-        _add(base_file.with_name(f"{stem}-nvram.fd"))
-
-    # Also catch orphaned nvram whose base was already reclaimed.
-    for nvram_file in sorted(disk_dir.glob('*-nvram.fd')):
-        name = nvram_file.name
-        if '-overlay-' in name or '-dev-' in name:
-            continue
-        stem = name[: -len('-nvram.fd')]
-        if stem in referenced:
-            continue
-        _add(nvram_file)
-
-    # 2b. Cached recipe BASE disks (Stage 1 of a recipe build). These are pure
-    #     cache: they are never referenced by a VM row — only the *provisioned*
-    #     disk is registered — so "orphaned" cannot be decided from the database.
-    #     Instead, a base is reclaimable once no recipe environment currently
-    #     resolves to its base hash. Losing one only costs a rebuild.
-    stale_bases: list[Path] = []
+    # 2. Orphaned base disks and varstores, then cached recipe BASE disks. The latter are
+    #    pure cache and never referenced by a VM row (only the *provisioned* disk is
+    #    registered), so the environments on this host decide which are still wanted.
+    orphans = OrphanDisks(disks=find_orphan_disks(get_qemu_disk_dir(), referenced))
     if RECIPE_BASE_CACHE_DIR.is_dir():
-        live_base_hashes = _live_recipe_base_hashes()
-        for base_file in sorted(RECIPE_BASE_CACHE_DIR.glob('*-recipebase-*.qcow2')):
-            # Never touch an in-progress install. This glob also matches the
-            # per-attempt `<hash>.partial-<pid>-<token>.qcow2` a running Stage 1 is
-            # installing into, and its "hash" then reads as `<hash>.partial-…`,
-            # which can never be in `live_base_hashes` — so EVERY running install
-            # used to be classified stale and unlinked, dropping its QEMU onto an
-            # unlinked inode and losing a 30-minute install with no error anywhere.
-            # Leftovers from dead attempts are reclaimed by the next build of the
-            # same base, which does it while holding that base's lock.
-            if '.partial' in base_file.name:
-                continue
-            short_hash = base_file.stem.rsplit('-recipebase-', 1)[-1]
-            if short_hash in live_base_hashes:
-                continue
-            _add(base_file)
-            stale_bases.append(base_file)
+        orphans.recipe_bases = find_stale_recipe_bases(RECIPE_BASE_CACHE_DIR, _live_recipe_base_hashes())
+    orphan_files = orphans.files
 
     # 3. Optionally scan for crash-orphaned dead sockets (no running QEMU owns
     #    them). find_stale_sockets() cross-checks live libvirt domains, so a
@@ -749,10 +624,12 @@ def exec_vm_prune(arguments):
 
     total_bytes = 0
     if orphan_files:
-        click.echo("\nOrphaned base disks / NVRAM" + (" + stale recipe base cache" if stale_bases else "") + ":")
+        click.echo(
+            "\nOrphaned base disks / NVRAM" + (" + stale recipe base cache" if orphans.recipe_bases else "") + ":"
+        )
         click.echo(f"  {'SIZE':>12}  FILE")
         for path in orphan_files:
-            size = _physical_size(path)
+            size = physical_size(path)
             total_bytes += size
             click.echo(f"  {_fmt_size(size):>12}  {path.name}")
         click.echo(f"  {'-' * 12}")
@@ -772,30 +649,8 @@ def exec_vm_prune(arguments):
         )
         return
 
-    reclaimed_bytes = 0
-    reclaimed_files = 0
-    for path in orphan_files:
-        name = path.name
-        # Backstop before every unlink.
-        if '-overlay-' in name or '-dev-' in name:
-            continue
-        size = _physical_size(path)
-        try:
-            path.unlink()
-            reclaimed_bytes += size
-            reclaimed_files += 1
-        except OSError as e:
-            log.warning(f"Failed to remove {path}: {e}")
-
-    reaped_sockets = 0
-    for sock_path in dead_sockets:
-        try:
-            sock_path.unlink()
-            reaped_sockets += 1
-        except OSError as e:
-            log.warning(f"Failed to remove socket {sock_path}: {e}")
-
-    summary = f"Reclaimed {_fmt_size(reclaimed_bytes)} across {reclaimed_files} file(s)"
+    reclaimed = delete_files(orphan_files)
+    summary = f"Reclaimed {_fmt_size(reclaimed.bytes)} across {reclaimed.files} file(s)"
     if include_sockets:
-        summary += f"; reaped {reaped_sockets} dead socket(s)"
+        summary += f"; reaped {delete_files(dead_sockets).files} dead socket(s)"
     print_success_message(title=summary + ".")

@@ -2,7 +2,6 @@
 
 import logging
 import platform
-import subprocess
 import sys
 import time
 import uuid
@@ -16,6 +15,7 @@ from adare.hypervisor.qemu.vm_creator.base_creator import VMCreationError
 from adare.hypervisor.qemu.vm_creator.disk_helpers import disk_device_args
 from adare.hypervisor.qemu.vm_creator.extend_console import _confirm, run_extend_console
 from adare.hypervisor.qemu.vm_creator.os_catalog import OsDefinition
+from adare.hypervisor.qemu.vm_creator.progress import qemu_stderr, start_qemu
 from adare.hypervisor.qemu.vm_creator.qmp_utils import (
     qemu_params_for_arch,
     wait_for_input_or_exit,
@@ -225,17 +225,12 @@ def run_post_install_session(
 
     log.info(f'Starting interactive post-install session: {" ".join(cmd)}')
 
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    process = start_qemu(cmd)
 
     # Check for early QEMU failure
     time.sleep(3)
     if process.poll() is not None:
-        stderr = process.stderr.read().decode() if process.stderr else ''
-        raise InteractiveSessionError(f'QEMU exited immediately (code {process.returncode}): {stderr.strip()}')
+        raise InteractiveSessionError(f'QEMU exited immediately (code {process.returncode}): {qemu_stderr(process)}')
 
     display_backend = 'Cocoa' if platform.system() == 'Darwin' else 'GTK'
     print_section('Interactive Post-Install Session')
@@ -269,8 +264,7 @@ def run_post_install_session(
                 sock.unlink()
 
     if process.returncode and process.returncode != 0:
-        stderr = process.stderr.read().decode() if process.stderr else ''
-        raise InteractiveSessionError(f'QEMU exited with code {process.returncode}: {stderr.strip()}')
+        raise InteractiveSessionError(f'QEMU exited with code {process.returncode}: {qemu_stderr(process)}')
 
     print_step('[green]Interactive session completed.[/green]')
     return store, recorded

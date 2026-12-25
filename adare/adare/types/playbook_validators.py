@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from adare.types.playbook import (
@@ -25,6 +26,7 @@ from adare.types.playbook import (
     Playbook,
     PullAction,
     SaveTimestampAction,
+    SaveVariableAction,
     StopAction,
     Target,
     WaitUntilAction,
@@ -93,6 +95,60 @@ class ValidationResult:
         """Merge another validation result into this one."""
         self.errors.extend(other.errors)
         self.warnings.extend(other.warnings)
+
+
+#: Types of the variables that are always available (adarelib.common.automatic_variables).
+AUTOMATIC_VARIABLE_TYPES = {
+    'adare_user_home': 'PATH',
+    'adare_username': 'STRING',
+    'adare_user_documents': 'PATH',
+    'adare_user_desktop': 'PATH',
+    'adare_user_downloads': 'PATH',
+    'adare_os': 'STRING',
+    'adare_temp_dir': 'PATH',
+    'adare_system_drive': 'PATH',  # Windows only
+    'adare_root_dir': 'PATH',  # Linux only
+    'adare_shared': 'PATH',
+    'adare_shared_tools': 'PATH',
+    'adare_shared_data': 'PATH',
+    'adare_project_shared': 'PATH',
+    'adare_project_shared_tools': 'PATH',
+    'adare_project_shared_data': 'PATH',
+    'adare_run_dir': 'PATH',
+}
+
+TEMPLATE_PATTERN = re.compile(r'\{\{.*?\}\}')
+
+#: Part of a reference's action type that says it is inside a loop, e.g. ``LoopAction.loop[0]``.
+LOOP_MARKER = '.loop'
+
+
+def _in_loop(action_type: str) -> bool:
+    return LOOP_MARKER in action_type
+
+
+def iter_actions(actions: list[ActionType]) -> Iterator[ActionType]:
+    """Every action, depth first, including those nested in blocks and loops."""
+    for action in actions:
+        yield action
+        if isinstance(action, (BlockAction, LoopAction)):
+            yield from iter_actions(action.actions)
+
+
+def defined_variable(action: ActionType) -> str | None:
+    """The variable name an action saves under, as written (it may contain a template)."""
+    if isinstance(action, SaveTimestampAction):
+        return action.variable
+    if isinstance(action, SaveVariableAction):
+        return action.name
+    if isinstance(action, CommandAction) and action.capture:
+        return action.capture.variable
+    return None
+
+
+def literal_name(name: str | None) -> str | None:
+    """``name`` unless it is empty or contains a template, which only the run can resolve."""
+    return name if name and not TEMPLATE_PATTERN.search(name) else None
 
 
 class PlaybookValidator(ABC):
@@ -230,6 +286,7 @@ class VariableUsageValidator(PlaybookValidator):
         yield PullAction, self._extract_from_pull
         yield ActionTestAction, self._extract_from_test
         yield BlockAction, self._extract_from_block_refs
+        yield LoopAction, self._extract_from_loop_refs
         yield WaitUntilAction, self._extract_from_wait_until_refs
         yield (StopAction, ContinueAction), self._extract_from_stop_continue
 
@@ -279,6 +336,19 @@ class VariableUsageValidator(PlaybookValidator):
                 if var_name not in references:
                     references[var_name] = []
                 references[var_name].extend(locations)
+
+    def _extract_from_loop_refs(self, action, action_index, action_type, references):
+        """Extract variable references from a loop's items and body, without the loop's own variables."""
+        if isinstance(action.items, str):
+            self._extract_from_string(action.items, 'items', action_index, f'{action_type}{LOOP_MARKER}', references)
+        loop_variables = {'index', 'total'}
+        if action.items is not None:
+            loop_variables.add(action.item_var or 'item')
+        for nested_idx, nested_action in enumerate(action.actions):
+            nested_type = f'{action_type}{LOOP_MARKER}[{nested_idx}]'
+            for var_name, locations in self._extract_from_action(nested_action, action_index, nested_type).items():
+                if var_name not in loop_variables:
+                    references.setdefault(var_name, []).extend(locations)
 
     def _extract_from_wait_until_refs(self, action, action_index, action_type, references):
         """Extract variable references from WaitUntilAction condition targets."""
@@ -390,6 +460,8 @@ class FilterValidator(PlaybookValidator):
 
             # Extract and validate filters for this variable
             for action_index, action_type, field_name in locations:
+                if _in_loop(action_type):
+                    continue
                 filters = self._extract_filters_from_action(playbook, action_index, field_name, var_name)
 
                 for filter_name in filters:
@@ -436,74 +508,19 @@ class FilterValidator(PlaybookValidator):
             for var_name, variable in playbook.variables.variables.items():
                 types[var_name] = variable.type.name
 
-        # Automatic variables are all PATH or STRING types
-        # Most are PATH, but some are STRING
-        automatic_vars = {
-            'adare_user_home': 'PATH',
-            'adare_username': 'STRING',
-            'adare_user_documents': 'PATH',
-            'adare_user_desktop': 'PATH',
-            'adare_user_downloads': 'PATH',
-            'adare_os': 'STRING',
-            'adare_temp_dir': 'PATH',
-            'adare_system_drive': 'PATH',
-            'adare_root_dir': 'PATH',
-            'adare_shared': 'PATH',
-            'adare_shared_tools': 'PATH',
-            'adare_shared_data': 'PATH',
-            'adare_project_shared': 'PATH',
-            'adare_project_shared_tools': 'PATH',
-            'adare_project_shared_data': 'PATH',
-            'adare_run_dir': 'PATH',
-        }
-        types.update(automatic_vars)
+        types.update(AUTOMATIC_VARIABLE_TYPES)
 
-        # Variables created by save_timestamp are TIMESTAMP type
-        for action in playbook.actions:
+        for action in iter_actions(playbook.actions):
+            var_name = literal_name(defined_variable(action))
+            if not var_name:
+                continue
             if isinstance(action, SaveTimestampAction):
-                var_name = self._extract_variable_name(action.variable)
-                if var_name:
-                    types[var_name] = 'TIMESTAMP'
-
-            # Variables created by command capture use auto-inference (STRING by default)
-            # We can't statically determine their type, so mark as STRING
-            if isinstance(action, CommandAction) and action.capture:
-                var_name = self._extract_variable_name(action.capture.variable)
-                if var_name:
-                    # Default to STRING for captured command output
-                    # The actual type will be determined at runtime
-                    types[var_name] = 'STRING'
-
-            # Check nested actions in blocks
-            if isinstance(action, BlockAction):
-                types.update(self._get_types_from_block(action))
+                types[var_name] = 'TIMESTAMP'
+            elif isinstance(action, CommandAction):
+                # Captured output is auto-inferred at runtime; STRING is the default
+                types[var_name] = 'STRING'
 
         return types
-
-    def _get_types_from_block(self, block_action: BlockAction) -> dict[str, str]:
-        """Get variable types from block actions."""
-        types = {}
-        for action in block_action.actions:
-            if isinstance(action, SaveTimestampAction):
-                var_name = self._extract_variable_name(action.variable)
-                if var_name:
-                    types[var_name] = 'TIMESTAMP'
-            if isinstance(action, CommandAction) and action.capture:
-                var_name = self._extract_variable_name(action.capture.variable)
-                if var_name:
-                    types[var_name] = 'STRING'
-            if isinstance(action, BlockAction):
-                types.update(self._get_types_from_block(action))
-        return types
-
-    def _extract_variable_name(self, variable_field: str) -> str | None:
-        """Extract variable name from save_timestamp variable field."""
-        if not variable_field:
-            return None
-        # If it contains templates, we can't statically determine the name
-        if '{{' in variable_field and '}}' in variable_field:
-            return None
-        return variable_field
 
     def _extract_filters_from_action(
         self, playbook: Playbook, action_index: int, field_name: str, var_name: str
@@ -597,7 +614,7 @@ class DuplicateVariableValidator(PlaybookValidator):
                         source_descriptions.append(f"command capture at action index {action_idx} ({action_type})")
 
                 # Check if it's an automatic variable being overridden
-                if self._is_automatic_variable(var_name):
+                if var_name in AUTOMATIC_VARIABLE_TYPES:
                     result.add_warning(
                         f"Variable '{var_name}' is defined multiple times: "
                         f"{', '.join(source_descriptions)}. "
@@ -627,7 +644,7 @@ class DuplicateVariableValidator(PlaybookValidator):
             action_index = action_offset + idx
 
             if isinstance(action, SaveTimestampAction):
-                var_name = self._extract_variable_name(action.variable)
+                var_name = literal_name(action.variable)
                 if var_name:
                     if var_name not in variable_sources:
                         variable_sources[var_name] = []
@@ -635,7 +652,7 @@ class DuplicateVariableValidator(PlaybookValidator):
 
             # Check command capture actions
             if isinstance(action, CommandAction) and action.capture:
-                var_name = self._extract_variable_name(action.capture.variable)
+                var_name = literal_name(action.capture.variable)
                 if var_name:
                     if var_name not in variable_sources:
                         variable_sources[var_name] = []
@@ -644,37 +661,6 @@ class DuplicateVariableValidator(PlaybookValidator):
             # Recursively check block actions
             if isinstance(action, BlockAction):
                 self._collect_save_timestamp_variables(action.actions, variable_sources, action_offset=action_index)
-
-    def _extract_variable_name(self, variable_field: str) -> str | None:
-        """Extract variable name from save_timestamp variable field."""
-        if not variable_field:
-            return None
-        # If it contains templates, we can't statically determine the name
-        if '{{' in variable_field and '}}' in variable_field:
-            return None
-        return variable_field
-
-    def _is_automatic_variable(self, var_name: str) -> bool:
-        """Check if a variable name is an automatic variable."""
-        automatic_vars = {
-            'adare_user_home',
-            'adare_username',
-            'adare_user_documents',
-            'adare_user_desktop',
-            'adare_user_downloads',
-            'adare_os',
-            'adare_temp_dir',
-            'adare_system_drive',
-            'adare_root_dir',
-            'adare_shared',
-            'adare_shared_tools',
-            'adare_shared_data',
-            'adare_project_shared',
-            'adare_project_shared_tools',
-            'adare_project_shared_data',
-            'adare_run_dir',
-        }
-        return var_name in automatic_vars
 
 
 class VariableDefinitionValidator(PlaybookValidator):
@@ -695,7 +681,11 @@ class VariableDefinitionValidator(PlaybookValidator):
 
         Variables can be defined in:
         1. The 'variables' section of the playbook
-        2. SaveTimestampAction actions (create variables at runtime)
+        2. Actions that save one at runtime (save_timestamp, save_variable, command capture)
+
+        A name with a template in it (``var_{{index}}``) defines every name it can expand to. What
+        is only a suspicion is a warning: an undefined variable inside a loop, and one that only a
+        name without any fixed text (``{{key}}``) could define.
         """
         result = ValidationResult()
 
@@ -703,11 +693,25 @@ class VariableDefinitionValidator(PlaybookValidator):
         defined_vars = self._collect_defined_variables(playbook)
         log.debug(f"Defined variables: {defined_vars}")
 
+        name_patterns, any_name_possible = self._templated_names(playbook)
+
         # Check each referenced variable
         for var_name, locations in self.usage_validator.variable_references.items():
-            if var_name not in defined_vars:
+            if var_name not in defined_vars and not any(pattern.fullmatch(var_name) for pattern in name_patterns):
                 # Variable is used but not defined
                 for action_index, action_type, field_name in locations:
+                    if _in_loop(action_type):
+                        result.add_warning(
+                            f"Variable '{var_name}' is used in a loop but not defined "
+                            f"(action {action_index}, {action_type}, field '{field_name}')"
+                        )
+                        continue
+                    if any_name_possible:
+                        result.add_warning(
+                            f"Variable '{var_name}' is used but only an action whose variable name is a template "
+                            f"could define it (action {action_index}, {action_type}, field '{field_name}')"
+                        )
+                        continue
                     result.add_error(
                         message=f"Variable '{var_name}' is used but not defined",
                         action_index=action_index,
@@ -718,110 +722,31 @@ class VariableDefinitionValidator(PlaybookValidator):
 
         return result
 
+    @staticmethod
+    def _templated_names(playbook: Playbook) -> tuple[list[re.Pattern[str]], bool]:
+        """Patterns of the templated names actions save under, and whether one has no fixed text at all."""
+        patterns = []
+        any_name_possible = False
+        for action in iter_actions(playbook.actions):
+            name = defined_variable(action)
+            if not name or literal_name(name):
+                continue
+            fixed = TEMPLATE_PATTERN.split(name)
+            if any(fixed):
+                patterns.append(re.compile('.+'.join(re.escape(part) for part in fixed)))
+            else:
+                any_name_possible = True
+        return patterns, any_name_possible
+
     def _collect_defined_variables(self, playbook: Playbook) -> set[str]:
-        """
-        Collect all defined variable names.
-
-        Returns:
-            Set of variable names that are defined
-        """
-        defined = set()
-
-        # Variables from the 'variables' section
+        """Names from the ``variables`` section, automatic variables, and names actions save under."""
+        defined = set(AUTOMATIC_VARIABLE_TYPES)
         if playbook.variables:
-            defined.update(playbook.variables.variables.keys())
-
-        # Automatic variables (always available)
-        defined.update(self._get_automatic_variable_names())
-
-        # Variables created by save_timestamp actions
-        for action in playbook.actions:
-            if isinstance(action, SaveTimestampAction):
-                # Extract variable name (might contain templates)
-                var_name = self._extract_variable_name(action.variable)
-                if var_name:
-                    defined.add(var_name)
-
-            # Variables created by command capture
-            if isinstance(action, CommandAction) and action.capture:
-                var_name = self._extract_variable_name(action.capture.variable)
-                if var_name:
-                    defined.add(var_name)
-
-            # Check nested actions in blocks
-            if isinstance(action, BlockAction):
-                defined.update(self._collect_from_block(action))
-
+            defined.update(playbook.variables.variables)
+        defined.update(
+            name for action in iter_actions(playbook.actions) if (name := literal_name(defined_variable(action)))
+        )
         return defined
-
-    def _get_automatic_variable_names(self) -> set[str]:
-        """
-        Get names of automatic variables that are always available.
-
-        These are defined in adarelib.common.automatic_variables.AutomaticVariables.
-
-        Returns:
-            Set of automatic variable names
-        """
-        return {
-            # User-related automatic variables
-            'adare_user_home',
-            'adare_username',
-            'adare_user_documents',
-            'adare_user_desktop',
-            'adare_user_downloads',
-            # System-related automatic variables
-            'adare_os',
-            'adare_temp_dir',
-            'adare_system_drive',  # Windows only
-            'adare_root_dir',  # Linux only
-            # Experiment-level shared mount variables
-            'adare_shared',
-            'adare_shared_tools',
-            'adare_shared_data',
-            # Project-level shared mount variables
-            'adare_project_shared',
-            'adare_project_shared_tools',
-            'adare_project_shared_data',
-            # Run directory
-            'adare_run_dir',
-        }
-
-    def _collect_from_block(self, block_action: BlockAction) -> set[str]:
-        """Collect variables defined within a block action."""
-        defined = set()
-        for action in block_action.actions:
-            if isinstance(action, SaveTimestampAction):
-                var_name = self._extract_variable_name(action.variable)
-                if var_name:
-                    defined.add(var_name)
-            if isinstance(action, CommandAction) and action.capture:
-                var_name = self._extract_variable_name(action.capture.variable)
-                if var_name:
-                    defined.add(var_name)
-            if isinstance(action, BlockAction):
-                defined.update(self._collect_from_block(action))
-        return defined
-
-    def _extract_variable_name(self, variable_field: str) -> str | None:
-        """
-        Extract base variable name from save_timestamp variable field.
-
-        Handles cases like:
-        - "my_timestamp" -> "my_timestamp"
-        - "{{prefix}}_timestamp" -> None (contains templates, will be resolved at runtime)
-
-        Returns:
-            Variable name if it's a simple string, None if it contains templates
-        """
-        if not variable_field:
-            return None
-
-        # If it contains templates, we can't statically determine the name
-        if '{{' in variable_field and '}}' in variable_field:
-            return None
-
-        return variable_field
 
 
 class MachineRoutingValidator(PlaybookValidator):

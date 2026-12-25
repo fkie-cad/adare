@@ -17,7 +17,6 @@ from adare.backend.vm.manager import VMFileManager
 from adare.database.exceptions import DatabaseError
 from adare.helperfunctions.digest_cache import fresh_cached_sha256, record_file_sha256
 from adare.hypervisor.virtualbox.vm import VirtualBoxVM
-from adare.types.environment import EnvironmentMetadata
 from adare.types.stages import (
     VMDiskPreparationStage,
     VMImportStage,
@@ -240,24 +239,6 @@ def load_vm(
     return vm.id
 
 
-def list_vms() -> list[dict]:
-    """
-    List available VMs.
-
-    Returns:
-        List of VM information dictionaries
-    """
-    # Get all VMs using the database API
-    from adare.database.api.vm import VmApi
-
-    with VmApi() as api:
-        vms = api.get_all_vms()
-        return [
-            {'id': vm.id, 'name': vm.name, 'description': vm.description, 'file': vm.file, 'hash': vm.hash}
-            for vm in vms
-        ]
-
-
 async def delete_vm(vm_id: str, force: bool = False) -> bool:
     """
     Delete a VM from the system.
@@ -317,22 +298,6 @@ async def delete_vm(vm_id: str, force: bool = False) -> bool:
 # ==========================================
 # PHASE 2: UUID-BASED VM VERIFICATION
 # ==========================================
-
-
-def check_base_snapshot_exists(vbox_uuid: str, snapshot_name: str) -> bool:
-    """
-    Check if a base snapshot exists for a VM.
-
-    Args:
-        vbox_uuid: VirtualBox VM UUID
-        snapshot_name: Name of the snapshot to check
-
-    Returns:
-        True if snapshot exists, False otherwise
-    """
-    from adare.backend.vm.snapshot_manager import check_snapshot_exists_by_uuid
-
-    return check_snapshot_exists_by_uuid(vbox_uuid, snapshot_name)
 
 
 def verify_and_cleanup_vm_instance_for_experiment(vm_instance_id: str, experiment_id: str = None) -> bool:
@@ -612,38 +577,6 @@ async def cleanup_vm_instances_for_experiment(experiment_run_id: str):
         for instance in instances:
             log.info(f"Cleaning up VM instance for experiment {experiment_run_id}: {instance.instance_name}")
             await cleanup_vm_instance(instance.id, force=True)
-
-
-def _reimport_missing_vm(vm_record, vm_path: Path, project_path: Path, environment_metadata: EnvironmentMetadata):
-    """
-    Re-import a VM that exists in database but is missing from VirtualBox.
-
-    This is a recovery function for rare cases where VMs get deleted manually.
-    """
-    log.info(f"Re-importing missing VM '{vm_record.name}' from {vm_path}")
-
-    # The VM record exists but VirtualBox VM is missing
-    # We need to re-import and update the UUID
-
-    # Import the VM again (this will create a new UUID)
-    vm = vm_database.create_vm_with_uuid_capture(
-        project_path=project_path,
-        name=f"{vm_record.name}_recovered",  # Avoid name conflicts
-        file_path=vm_path,
-        file_hash=vm_record.hash,
-        description=f"Recovered VM for {environment_metadata.name}",
-        os_platform=environment_metadata.os.platform,
-        os_type=environment_metadata.os.os,
-        os_distribution=environment_metadata.os.distribution,
-        os_version=environment_metadata.os.version,
-        os_language=environment_metadata.os.language,
-        os_architecture=environment_metadata.os.architecture,
-        capture_uuid_after_import=True,
-        silent=False,
-    )
-
-    log.info(f"Successfully re-imported VM as '{vm.name}'")
-    return vm
 
 
 def clear_all_vms(force: bool = False) -> dict:

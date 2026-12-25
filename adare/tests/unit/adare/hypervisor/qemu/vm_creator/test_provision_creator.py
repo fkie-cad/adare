@@ -9,6 +9,7 @@ that a partially-provisioned disk can NEVER be flattened or registered, because
 its recipe hash would vouch for contents it does not have.
 """
 
+import io
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -107,7 +108,7 @@ def harness(tmp_path):
     process.poll.return_value = None
     process.returncode = 0
     process.wait.return_value = 0
-    process.stderr.read.return_value = b''
+    process.stderr = io.BytesIO()
 
     flattened: list[tuple[Path, Path]] = []
 
@@ -124,21 +125,13 @@ def harness(tmp_path):
         Path(overlay_path).write_bytes(b'overlay')
         return Path(overlay_path)
 
-    # Replace the module's whole `subprocess` reference rather than patching
-    # `subprocess.Popen` in place: the latter mutates the real stdlib module, which
-    # other code reached through it during a test would also see.
-    fake_subprocess = MagicMock()
-    fake_subprocess.Popen.return_value = process
-    fake_subprocess.PIPE = subprocess.PIPE
-    fake_subprocess.TimeoutExpired = subprocess.TimeoutExpired
-
     with (
         patch(f'{_MODULE}.qga_wait_ready', side_effect=agent.wait_ready),
         patch(f'{_MODULE}.qga_exec', side_effect=agent.exec),
         patch(f'{_MODULE}.qga_pull_file', side_effect=agent.pull),
         patch(f'{_MODULE}.qga_reboot', side_effect=agent.reboot),
         patch(f'{_MODULE}.send_acpi_shutdown', return_value=True) as shutdown,
-        patch(f'{_MODULE}.subprocess', fake_subprocess),
+        patch(f'{_MODULE}.start_qemu', return_value=process),
         patch(f'{_MODULE}.create_work_overlay', side_effect=_overlay),
         patch(f'{_MODULE}.flatten_overlay', side_effect=_flatten) as flatten,
         patch(f'{_MODULE}.create_nvram_for_vm', side_effect=lambda name, d, arch: str(Path(d) / f'{name}-nvram.fd')),
@@ -417,8 +410,8 @@ def test_dirty_shutdown_error_explains_the_consequence(harness):
 def test_qemu_exiting_immediately_aborts(harness):
     harness['process'].poll.return_value = 1
     harness['process'].returncode = 1
-    harness['process'].stderr.read.return_value = b'could not open disk'
-    with pytest.raises(RecipeProvisionError, match='exited immediately'):
+    harness['process'].stderr = io.BytesIO(b'could not open disk')
+    with pytest.raises(RecipeProvisionError, match='exited immediately .*could not open disk'):
         _run(harness, _commands(1))
     harness['flatten'].assert_not_called()
 

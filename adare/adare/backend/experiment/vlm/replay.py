@@ -21,11 +21,11 @@ from typing import Any
 
 from PIL import Image
 
-from adare.types.playbook import ClickAction, parse_playbook
+from adare.types.playbook import ClickAction, WaitUntilAction, parse_playbook
 
 from ..action_executor import ActionExecutor
 from ..target_resolver import MCPConditionChecker, MCPTargetResolver
-from .actions import _extract_json_object, _scale_coord
+from .actions import _extract_json_object, parse_point
 from .client import VLMClient
 from .exceptions import VLMError
 from .recorder import crop_around
@@ -90,12 +90,15 @@ async def _locate(
         },
     ]
     reply = await client.chat(messages, temperature=0.0, max_tokens=200)
-    obj = _extract_json_object(reply)
-    if 'x' not in obj or 'y' not in obj:
-        raise VLMError(f'Locate reply missing x/y: {obj!r}')
-    x = _scale_coord(int(obj['x']), width, coord_space)
-    y = _scale_coord(int(obj['y']), height, coord_space)
-    return x, y
+    return parse_point(_extract_json_object(reply), 'Locate reply', width, height, coord_space)
+
+
+def _is_gate_of(gate, click: ClickAction) -> bool:
+    """Whether ``gate`` is the ``wait_until`` the recorder puts before ``click``, on the same image."""
+    if not isinstance(gate, WaitUntilAction) or not click.target.image:
+        return False
+    waited_for = gate.condition.exists
+    return waited_for is not None and waited_for.image == click.target.image
 
 
 async def _heal_click(
@@ -190,6 +193,9 @@ async def run_playbook(
             recovered = await _heal_click(gui_executor, client, action, img_dir, goal, coord_space)
             if recovered:
                 healed.append(i)
+                # The gate before the click waited for the image that was out of date
+                if failures and failures[-1]['index'] == i - 1 and _is_gate_of(playbook.actions[i - 1], action):
+                    failures.pop()
 
         if not recovered:
             failures.append(

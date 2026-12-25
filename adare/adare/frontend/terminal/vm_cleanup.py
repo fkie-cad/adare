@@ -6,7 +6,6 @@ from rich.table import Table
 from rich.text import Text
 
 # internal imports
-from adare.backend.vm.commands import list_all_vms
 from adare.backend.vm.database import get_vms_by_environment
 from adare.frontend.terminal.console import DefaultConsole
 
@@ -91,102 +90,42 @@ class VMCleanupResultsPanel:
         return Panel(table, title=title, border_style="blue", title_align="left")
 
 
-def print_vm_clear_all_confirmation():
-    """Print confirmation for clearing all VMs."""
-    try:
-        vms = list_all_vms()
-
-        print(f"⚠️  This will remove the instances of ALL {len(vms)} VMs (the VMs stay registered)!")
-
-        if vms:
-            print("\nVMs whose instances are removed:")
-            for vm in vms[:10]:  # Show max 10 VMs
-                if hasattr(vm, 'name'):  # VM object
-                    name = vm.name
-                    vm_id = vm.id
-                else:  # Dict
-                    name = vm['name']
-                    vm_id = vm['id']
-                print(f"  - {name} ({vm_id})")
-
-            if len(vms) > 10:
-                print(f"  ... and {len(vms) - 10} more")
-        else:
-            print("No VMs found")
-
-        print("\nUse --force to confirm this action")
-
-    except Exception as e:
-        log.error(f"Failed to show VM confirmation: {e}")
-        print(f"Error showing confirmation: {e}")
-
-
 def print_vm_clear_environment_confirmation(environment_ulid: str):
     """Print confirmation for clearing VMs by environment."""
-    try:
-        vms = get_vms_by_environment(environment_ulid)
-        console = DefaultConsole()
+    vms = get_vms_by_environment(environment_ulid)
+    console = DefaultConsole()
 
-        # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
-        # the terminal height and silently drops the overflowing rows, which would
-        # understate what this confirmation is about to delete.
-        console.print(
-            VMConfirmationPanel(
-                vms,
-                "Remove Environment VM Instances",
-                f"This will remove the instances of {len(vms)} VM(s) of environment {environment_ulid} "
-                "(the VMs stay registered)!",
-            )
+    # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
+    # the terminal height and silently drops the overflowing rows, which would
+    # understate what this confirmation is about to delete.
+    console.print(
+        VMConfirmationPanel(
+            vms,
+            "Remove Environment VM Instances",
+            f"This will remove the instances of {len(vms)} VM(s) of environment {environment_ulid} "
+            "(the VMs stay registered)!",
         )
-
-    except Exception as e:
-        log.error(f"Failed to show environment VM confirmation: {e}")
-        console = DefaultConsole()
-        console.print(f"[red]Error showing confirmation: {e}[/red]")
+    )
 
 
 def print_vm_clear_all_results(results: dict):
     """Print results of clearing all VMs."""
-    try:
-        console = DefaultConsole()
+    console = DefaultConsole()
 
-        # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
-        # the terminal height and silently drops the overflowing rows, which would
-        # hide part of what was actually deleted.
-        console.print(VMCleanupResultsPanel(results, "Remove All VM Instances"))
-
-    except Exception as e:
-        log.error(f"Failed to show VM cleanup results: {e}")
-        console = DefaultConsole()
-        console.print(f"[red]Error showing results: {e}[/red]")
+    # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
+    # the terminal height and silently drops the overflowing rows, which would
+    # hide part of what was actually deleted.
+    console.print(VMCleanupResultsPanel(results, "Remove All VM Instances"))
 
 
 def print_vm_clear_environment_results(results: dict, environment_ulid: str):
     """Print results of clearing environment VMs."""
-    try:
-        console = DefaultConsole()
-
-        # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
-        # the terminal height and silently drops the overflowing rows, which would
-        # hide part of what was actually deleted.
-        console.print(VMCleanupResultsPanel(results, f"Remove Environment VM Instances ({environment_ulid})"))
-
-    except Exception as e:
-        log.error(f"Failed to show environment VM cleanup results: {e}")
-        console = DefaultConsole()
-        console.print(f"[red]Error showing results: {e}[/red]")
-
-
-def print_vm_delete_success(vm_id: str):
-    """Print success message for VM deletion."""
     console = DefaultConsole()
-    console.print(f"[green]✅ Successfully deleted VM: {vm_id}[/green]")
 
-
-def print_vm_delete_failure(vm_id: str, error: str):
-    """Print failure message for VM deletion."""
-    console = DefaultConsole()
-    console.print(f"[red]❌ Failed to delete VM {vm_id}: {error}[/red]")
+    # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
+    # the terminal height and silently drops the overflowing rows, which would
+    # hide part of what was actually deleted.
+    console.print(VMCleanupResultsPanel(results, f"Remove Environment VM Instances ({environment_ulid})"))
 
 
 def print_vm_removal_plan(plan, force: bool) -> None:

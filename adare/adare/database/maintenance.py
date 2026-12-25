@@ -382,25 +382,25 @@ def _run_activity(conn: sqlite3.Connection, project_root: Path, now: float, acti
         )
 
 
-def _dev_session_vm_alive(conn: sqlite3.Connection, environment_name: str, vm_name: str, tables: set[str]) -> bool:
-    """Is the dev session's VM running? Asks the hypervisor, like ``adare dev cleanup`` does.
+def _dev_session_vm_may_run(conn: sqlite3.Connection, environment_name: str, vm_name: str, tables: set[str]) -> bool:
+    """False only if the hypervisor says that the dev session's VM is not running.
 
     The hypervisor is read from the global database's ``environment`` table (by
     ULID or name) with plain SQL, so no database API is opened; dev mode runs on
     QEMU, which is assumed when the environment is gone.
     """
-    from adare.backend.devmode.vm_state_checker import is_vm_running
+    from adare.backend.devmode.vm_state_checker import vm_running_state
 
     row = None
     if 'environment' in tables:
         row = conn.execute(
             'SELECT hypervisor FROM environment WHERE id = ? OR name = ? LIMIT 1', (environment_name, environment_name)
         ).fetchone()
-    return is_vm_running(vm_name, row[0] if row and row[0] else 'qemu')
+    return vm_running_state(vm_name, row[0] if row and row[0] else 'qemu') is not False
 
 
 def _dev_session_activity(global_db_path: Path | None, now: float, activity: Activity) -> None:
-    """Dev sessions marked running whose VM is alive (or that changed state within the window) block."""
+    """Dev sessions marked running whose VM may be alive (or that changed state within the window) block."""
     if global_db_path is None or not global_db_path.is_file():
         return
     cutoff = now - ACTIVITY_WINDOW_SECONDS
@@ -415,7 +415,7 @@ def _dev_session_activity(global_db_path: Path | None, now: float, activity: Act
         for session_id, name, project_path, environment_name, vm_name, updated_at in rows:
             updated = _timestamp(updated_at)
             recent = updated is not None and updated >= cutoff
-            if not recent and not _dev_session_vm_alive(conn, environment_name, vm_name, tables):
+            if not recent and not _dev_session_vm_may_run(conn, environment_name, vm_name, tables):
                 continue
             label = f"'{name}' ({session_id})" if name else session_id
             activity.active.append(f'dev session {label} of {project_path} (VM {vm_name})')
@@ -428,8 +428,8 @@ def find_activity(target: DatabaseTarget, global_db_path: Path | None, now: floa
       ``PAUSE``) and that shows activity within the last 30 minutes: its start or
       creation time, or the mtime of its run folder and the files in ``logs/``. A
       run without such activity was left behind by a crash and counts as stale;
-    - for every database: a dev session marked running whose VM is alive or whose
-      state changed within the last 30 minutes.
+    - for every database: a dev session marked running whose VM is alive (or cannot
+      be checked) or whose state changed within the last 30 minutes.
     """
     now = time.time() if now is None else now
     activity = Activity()

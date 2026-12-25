@@ -7,14 +7,12 @@ Keeps database logic separate from file management logic.
 
 import asyncio
 import logging
-import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from adare.database.api.vm import VmApi
 from adare.database.exceptions import DatabaseError
 from adare.database.models.global_models import Vm
-from adare.hypervisor.exceptions import HypervisorException
 
 log = logging.getLogger(__name__)
 
@@ -172,60 +170,6 @@ def create_vm(
         return extract_fields(vm, fields, VM_FIELD_MAP)
 
 
-def create_vm_with_uuid_capture(
-    project_path: Path,
-    name: str,
-    file_path: Path,
-    file_hash: str,
-    description: str = '',
-    os_platform: str = '',
-    os_type: str = '',
-    os_distribution: str = '',
-    os_version: str = '',
-    os_language: str = '',
-    os_architecture: str = 'x86_64',
-    silent: bool = False,
-    capture_uuid_after_import: bool = True,
-    fields: list[str] = None,
-) -> Vm | dict:
-    """
-    Create a new VM entry with UUID capture after VirtualBox import - ENHANCED for snapshot workflow.
-
-    Args:
-        All standard create_vm args plus:
-        capture_uuid_after_import: If True, attempt to capture VBox UUID after import
-
-    Returns:
-        VM with UUID captured if successful
-    """
-
-    # Create VM using standard method
-    vm = create_vm(
-        project_path=project_path,
-        name=name,
-        file_path=file_path,
-        file_hash=file_hash,
-        description=description,
-        os_platform=os_platform,
-        os_type=os_type,
-        os_distribution=os_distribution,
-        os_version=os_version,
-        os_language=os_language,
-        os_architecture=os_architecture,
-        silent=silent,
-    )
-
-    # Note: UUID capture is now handled at VmInstance level, not Vm level
-    # VmInstances are created when experiments run and track actual VirtualBox VMs
-    # Return according to fields parameter
-    if fields is None:
-        return vm
-
-    # Extract requested fields from updated VM
-    updated_vm = get_vm_by_name(name, fields=fields)
-    return updated_vm if updated_vm else vm
-
-
 def get_image(vm_ref: str) -> dict | None:
     """A registered VM by name, id or disk hash, with what its image record needs.
 
@@ -287,131 +231,6 @@ def get_vm_by_id(vm_id: str, fields: list[str] = None) -> Vm | None | dict | Non
         None: If VM not found
     """
     return _get_vm('get_vm_by_id', vm_id, fields)
-
-
-def get_vm_data(vm_id: str = None, name: str = None, file_hash: str = None) -> dict | None:
-    """Get full VM data - convenience function for common case."""
-    if vm_id:
-        return get_vm_by_id(vm_id, fields=['id', 'name', 'file', 'hash', 'description', 'osinfo'])
-    if name:
-        return get_vm_by_name(name, fields=['id', 'name', 'file', 'hash', 'description', 'osinfo'])
-    if file_hash:
-        return get_vm_by_hash(file_hash, fields=['id', 'name', 'file', 'hash', 'description', 'osinfo'])
-    log.error("Must provide vm_id, name, or file_hash")
-    return None
-
-
-async def import_vm_to_virtualbox(vm: Vm, capture_uuid_after_import: bool = True, environment_ulid: str = None) -> Vm:
-    """
-    Import existing VM record to VirtualBox.
-
-    Args:
-        vm: VM database record
-        capture_uuid_after_import: If True, capture VBox UUID after import
-
-    Returns:
-        Updated VM record with UUID
-    """
-    from pathlib import Path
-
-    from adare.database.api.vm import VmApi
-    from adare.hypervisor.virtualbox.vm import VirtualBoxVM
-
-    # Check if a VM with the same name already exists in VirtualBox
-    original_vm_name = vm.name
-    vbox_vm_name = vm.name  # This will be the name used in VirtualBox
-
-    try:
-        existing_uuid = VirtualBoxVM.get_vm_uuid_by_name(vbox_vm_name)
-        if existing_uuid:
-            # Generate unique VM name for VirtualBox to avoid conflicts
-            import random
-            import time
-
-            timestamp = int(time.time())
-            unique_suffix = f"_{timestamp}_{random.randint(1000, 9999)}"
-            vbox_vm_name = f"{original_vm_name}{unique_suffix}"
-
-            log.info(
-                f"VM '{original_vm_name}' already exists in VirtualBox, creating new VM with unique name: '{vbox_vm_name}'"
-            )
-
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
-        log.debug(f"VM '{vbox_vm_name}' not found in VirtualBox, proceeding with import: {e}")
-
-    # Actually import the VM to VirtualBox
-    try:
-        log.info(f"Importing VM '{vbox_vm_name}' to VirtualBox from file: {vm.file}")
-        vm_file = Path(vm.file)
-
-        # Get OS info from environment if available
-        guest_os = "Other"
-        if environment_ulid:
-            try:
-                from adare.backend.environment import database as env_db
-
-                guest_os = env_db.get_environment_os(environment_ulid) or "Other"
-            except (ImportError, ValueError, KeyError):
-                log.debug(f"Could not get OS info from environment {environment_ulid}, using default")
-
-        # Create VirtualBoxVM instance and import using the unique name
-        from adare.backend.vm.exceptions import VMImportError
-        from adare.config import get_vm_credentials
-        from adare.hypervisor.virtualbox.manager import VirtualBoxManager
-
-        manager = VirtualBoxManager()
-        username, password = get_vm_credentials(guest_os)
-        vbox_vm = VirtualBoxVM(vbox_vm_name, guest_os, manager, username, password, manager.executables)
-
-        # Import VM and capture detailed error output
-        try:
-            import_result, vbox_output = await vbox_vm.create_from_ovf_or_ova(vm_file, silent=True)
-        except (OSError, subprocess.SubprocessError, HypervisorException) as e:
-            # If the import method itself raised an exception, extract the error details
-            error_msg = str(e)
-            raise VMImportError(log, f"VirtualBox import failed: {error_msg}") from e
-
-        # Check if import was successful
-        if import_result != 0:
-            # Include actual VirtualBox error output in the error message
-            vbox_error = vbox_output.strip() if vbox_output and vbox_output.strip() else "No error details available"
-            raise VMImportError(
-                log, f"VirtualBox import failed with return code {import_result}. VirtualBox error: {vbox_error}"
-            )
-
-        # Disable time synchronization to prevent VM from syncing with host time
-        # await vbox_vm.disable_time_sync(silent=True)  # Commented out - makes clock weird
-
-        # Note: UUID capture is now handled at VmInstance level when creating instances
-        # This function imports the base VM template to VirtualBox
-        if vbox_vm_name != original_vm_name:
-            log.info(f"Updating VM database name from '{original_vm_name}' to '{vbox_vm_name}' to match VirtualBox")
-            with VmApi() as api:
-                api.update_vm_name(vm.id, vbox_vm_name)
-            vm = get_vm_by_id(vm.id)  # Refresh with updated data
-
-        log.info(f"Successfully imported VM '{vbox_vm_name}' to VirtualBox")
-
-    except (VMImportError, HypervisorException):
-        raise
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
-        log.error(f"Failed to import VM '{vbox_vm_name}' to VirtualBox: {e}", exc_info=True)
-        raise
-
-    return vm
-
-
-def get_vm_summary(vm_id: str = None, name: str = None, file_hash: str = None) -> dict | None:
-    """Get basic VM info - lighter version."""
-    if vm_id:
-        log.warning("get_vm_summary by ID not implemented - use name or hash")
-        return None
-    if name:
-        return get_vm_by_name(name, fields=['id', 'name', 'description'])
-    if file_hash:
-        return get_vm_by_hash(file_hash, fields=['id', 'name', 'description'])
-    log.error("Must provide vm_id, name, or file_hash")
-    return None
 
 
 def run_blocking(coro):

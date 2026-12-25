@@ -63,7 +63,6 @@ rather than repeating the same click.
 _SYNTAX_ERROR_MARKERS = (
     'No JSON object',
     'Malformed JSON in model reply',
-    'Unbalanced JSON braces',
 )
 
 
@@ -91,6 +90,14 @@ class AgentRunResult:
     summary: str = ''
     playbook_path: Path | None = None
     report_path: Path | None = None
+
+
+@dataclass
+class _LoopEnd:
+    """Why the loop ended: the model's final ``action``, or a ``reason`` (empty: out of steps)."""
+
+    reason: str = ''
+    action: AgentAction | None = None
 
 
 class GuiAgent:
@@ -689,103 +696,11 @@ class GuiAgent:
     # -- main loop ----------------------------------------------------------
 
     async def run(self) -> AgentRunResult:
-        start = time.monotonic()
-        last_sig: tuple[int, ...] | None = None
-        stall = 0
-        self._stall_nudged = False
-        self._stall_note = None
-
-        try:
-            for _ in range(self.max_steps):
-                if self._stop_requested:
-                    return self._finish(False, 'interrupted by user')
-                if time.monotonic() - start > self.wall_clock_seconds:
-                    return self._finish(False, 'wall-clock budget exceeded')
-
-                b64, png, width, height = await self._capture()
-
-                sig = self._screen_signature(png)
-                if self._screen_changed(sig, last_sig):
-                    stall = 0
-                    self._stall_note = None
-                else:
-                    stall += 1
-                last_sig = sig
-                if stall >= self.stall_limit:
-                    if self._maybe_nudge_restart(stall):
-                        stall = 0  # give the model room to act on the nudge
-                    else:
-                        return self._finish(False, f'screen unchanged for {stall} steps (stalled)')
-
-                try:
-                    action = await self._decide(b64, width, height)
-                except VLMError as exc:
-                    log.warning('Decision failed: %s', exc)
-                    return self._finish(False, f'model decision failed: {exc}')
-
-                index = len(self._records) + 1
-
-                # Ground click coordinates before the human sees them and before
-                # execution, so the interactive gate, the click and the recorded
-                # crop all use the same (grounded) coordinate. Best-effort: on a
-                # miss/error the VLM's own point + fixed crop stand.
-                if action.kind in (A.CLICK, A.DOUBLE_CLICK):
-                    self._ground_click(png, action, width, height)
-
-                self._emit_decided(index, action)
-
-                if self.interactive:
-                    self._emit({'type': 'pause'})
-                    choice = await self._confirm_step(action, index)
-                    self._emit({'type': 'resume'})
-                    if choice == 'skip':
-                        note = action.describe or action.summary or action.kind
-                        self._records.append(
-                            StepRecord(
-                                index=index,
-                                action_kind=action.kind,
-                                describe=action.describe,
-                                reasoning=action.reasoning,
-                                result_status='skipped',
-                            )
-                        )
-                        self._emit_executed(index, 'skipped')
-                        self._history.append(
-                            f'{index}. {action.kind}({action.describe or action.summary}) -> user skipped: {note}'
-                        )
-                        await asyncio.sleep(self.step_settle_seconds)
-                        continue
-                    if choice == 'quit':
-                        return self._finish(False, 'stopped by user')
-                    # 'approve' (or 'continue', which also cleared self.interactive)
-                    # falls through to execute + record as normal.
-
-                status = await self._execute(action, png)
-                shot_file = self._persist_step(index, png, action, status)
-                self._emit_executed(index, status, screenshot=shot_file)
-
-                self._records.append(
-                    StepRecord(
-                        index=index,
-                        action_kind=action.kind,
-                        describe=action.describe,
-                        reasoning=action.reasoning,
-                        result_status=status,
-                        screenshot_file=shot_file,
-                    )
-                )
-                self._history.append(f'{index}. {action.kind}({action.describe or action.summary}) -> {status}')
-
-                if action.kind == A.DONE:
-                    return self._finish(True, 'agent reported done', summary=action.summary)
-
-                await asyncio.sleep(self.step_settle_seconds)
-
-            return self._finish(False, f'reached max steps ({self.max_steps})')
-        except asyncio.CancelledError:
-            if self._stop_requested:
-                return self._finish(False, 'interrupted by user')
-            raise
+        """Drive the whole goal; whatever ends it, the steps so far become a playbook and a report."""
+        end = await self._drive(self.max_steps, self.stall_limit, (A.DONE,))
+        if end.action is not None:
+            return self._finish(True, 'agent reported done', summary=end.action.summary)
+        return self._finish(False, end.reason or f'reached max steps ({self.max_steps})')
 
     def _finish(self, success: bool, reason: str, *, summary: str = '') -> AgentRunResult:
         result = AgentRunResult(
@@ -802,8 +717,6 @@ class GuiAgent:
         result.report_path = self._write_report(result)
         return result
 
-    # -- sub-goal loop (used by the planning orchestrator) ------------------
-
     async def execute_subgoal(
         self,
         subgoal: str,
@@ -812,35 +725,45 @@ class GuiAgent:
         max_steps: int = 25,
         stall_limit: int = 4,
     ) -> str:
-        """Run the reactive loop scoped to ONE sub-goal; return a short reason.
+        """Run the loop scoped to ONE sub-goal (for the planning orchestrator); return a short reason.
 
-        This is the same perceive->decide->act loop as :meth:`run`, but budgeted
-        per sub-goal and ended as soon as the model emits ``step_done`` (this
-        sub-goal is satisfied) or ``done`` (the whole goal is). It reuses
-        ``_capture``/``_decide``/``_ground_click``/``_execute``/``_persist_step``
-        and appends to the shared history, records, and recorder so the verified
-        blocks accumulate into one playbook. ``plan_context`` (the full plan and
-        what is already done) is injected via the hints channel and a ``SUB-GOAL``
-        line for the duration; both are restored on exit so a later ``run()`` is
-        unaffected. Never raises for a stall/budget/decision failure — it returns
-        a reason and lets the orchestrator's checker decide whether to backtrack.
+        Unlike :meth:`run` it is budgeted per sub-goal and also ends when the model
+        emits ``step_done`` (this sub-goal is satisfied). History, records and
+        recorder are shared, so the verified blocks accumulate into one playbook.
+        ``plan_context`` (the full plan and what is already done) is injected via the
+        hints channel and a ``SUB-GOAL`` line for the duration; both are restored on
+        exit so a later ``run()`` is unaffected. Never raises for a stall, budget,
+        decision or screenshot failure: it returns a reason and lets the
+        orchestrator's checker decide whether to backtrack.
         """
-        start = time.monotonic()
-        last_sig: tuple[int, ...] | None = None
-        stall = 0
-        self._stall_nudged = False
-        self._stall_note = None
         prev_subgoal = self._subgoal
         prev_hints = self.hints
         self._subgoal = subgoal
         if plan_context:
             self.hints = [*self.hints, plan_context]
         try:
+            end = await self._drive(max_steps, stall_limit, (A.STEP_DONE, A.DONE))
+        finally:
+            self._subgoal = prev_subgoal
+            self.hints = prev_hints
+        if end.action is not None:
+            return end.action.kind
+        return end.reason or f'reached sub-goal step budget ({max_steps})'
+
+    async def _drive(self, max_steps: int, stall_limit: int, final_kinds: tuple[str, ...]) -> _LoopEnd:
+        """Perceive -> decide -> act until the model emits one of ``final_kinds`` or a limit is hit."""
+        start = time.monotonic()
+        last_sig: tuple[int, ...] | None = None
+        stall = 0
+        self._stall_nudged = False
+        self._stall_note = None
+
+        try:
             for _ in range(max_steps):
                 if self._stop_requested:
-                    return 'interrupted by user'
+                    return _LoopEnd('interrupted by user')
                 if time.monotonic() - start > self.wall_clock_seconds:
-                    return 'wall-clock budget exceeded'
+                    return _LoopEnd('wall-clock budget exceeded')
 
                 b64, png, width, height = await self._capture()
 
@@ -852,77 +775,70 @@ class GuiAgent:
                     stall += 1
                 last_sig = sig
                 if stall >= stall_limit:
-                    if self._maybe_nudge_restart(stall):
-                        stall = 0  # give the model room to act on the nudge
-                    else:
-                        return f'screen unchanged for {stall} steps (stalled)'
+                    if not self._maybe_nudge_restart(stall):
+                        return _LoopEnd(f'screen unchanged for {stall} steps (stalled)')
+                    stall = 0  # give the model room to act on the nudge
 
-                try:
-                    action = await self._decide(b64, width, height)
-                except VLMError as exc:
-                    log.warning('Sub-goal decision failed: %s', exc)
-                    return f'model decision failed: {exc}'
-
-                index = len(self._records) + 1
-
-                if action.kind in (A.CLICK, A.DOUBLE_CLICK):
-                    self._ground_click(png, action, width, height)
-
-                self._emit_decided(index, action)
-
-                if self.interactive:
-                    self._emit({'type': 'pause'})
-                    choice = await self._confirm_step(action, index)
-                    self._emit({'type': 'resume'})
-                    if choice == 'skip':
-                        note = action.describe or action.summary or action.kind
-                        self._records.append(
-                            StepRecord(
-                                index=index,
-                                action_kind=action.kind,
-                                describe=action.describe,
-                                reasoning=action.reasoning,
-                                result_status='skipped',
-                            )
-                        )
-                        self._emit_executed(index, 'skipped')
-                        self._history.append(
-                            f'{index}. {action.kind}({action.describe or action.summary}) -> user skipped: {note}'
-                        )
-                        await asyncio.sleep(self.step_settle_seconds)
-                        continue
-                    if choice == 'quit':
-                        return 'stopped by user'
-
-                status = await self._execute(action, png)
-                shot_file = self._persist_step(index, png, action, status)
-                self._emit_executed(index, status, screenshot=shot_file)
-
-                self._records.append(
-                    StepRecord(
-                        index=index,
-                        action_kind=action.kind,
-                        describe=action.describe,
-                        reasoning=action.reasoning,
-                        result_status=status,
-                        screenshot_file=shot_file,
-                    )
-                )
-                self._history.append(f'{index}. {action.kind}({action.describe or action.summary}) -> {status}')
-
-                if action.kind in (A.STEP_DONE, A.DONE):
-                    return status  # 'step_done' or 'done'
+                action = await self._decide(b64, width, height)
+                outcome = await self._perform(action, png, width, height)
+                if outcome == 'quit':
+                    return _LoopEnd('stopped by user')
+                if outcome == 'executed' and action.kind in final_kinds:
+                    return _LoopEnd(action=action)
 
                 await asyncio.sleep(self.step_settle_seconds)
-
-            return f'reached sub-goal step budget ({max_steps})'
+        except VLMError as exc:
+            log.warning('Decision failed: %s', exc)
+            return _LoopEnd(f'model decision failed: {exc}')
+        except AgentError as exc:
+            log.warning('Agent stopped: %s', exc)
+            return _LoopEnd(str(exc))
         except asyncio.CancelledError:
             if self._stop_requested:
-                return 'interrupted by user'
+                return _LoopEnd('interrupted by user')
             raise
-        finally:
-            self._subgoal = prev_subgoal
-            self.hints = prev_hints
+        return _LoopEnd()
+
+    async def _perform(self, action: AgentAction, png: bytes, width: int, height: int) -> str:
+        """Confirm (if interactive), execute and log one action: ``executed``, ``skipped`` or ``quit``."""
+        index = len(self._records) + 1
+
+        # Ground click coordinates before the human sees them and before
+        # execution, so the interactive gate, the click and the recorded
+        # crop all use the same (grounded) coordinate. Best-effort: on a
+        # miss/error the VLM's own point + fixed crop stand.
+        if action.kind in (A.CLICK, A.DOUBLE_CLICK):
+            self._ground_click(png, action, width, height)
+
+        self._emit_decided(index, action)
+
+        choice = 'approve'
+        if self.interactive:
+            self._emit({'type': 'pause'})
+            choice = await self._confirm_step(action, index)
+            self._emit({'type': 'resume'})
+        if choice == 'quit':
+            return 'quit'
+
+        if choice == 'skip':
+            status, shot_file = 'skipped', None
+            logged = f'user skipped: {action.describe or action.summary or action.kind}'
+        else:
+            status = logged = await self._execute(action, png)
+            shot_file = self._persist_step(index, png, action, status)
+        self._emit_executed(index, status, screenshot=shot_file)
+        self._records.append(
+            StepRecord(
+                index=index,
+                action_kind=action.kind,
+                describe=action.describe,
+                reasoning=action.reasoning,
+                result_status=status,
+                screenshot_file=shot_file,
+            )
+        )
+        self._history.append(f'{index}. {action.kind}({action.describe or action.summary}) -> {logged}')
+        return 'skipped' if choice == 'skip' else 'executed'
 
 
 def _json_step(index: int, action: AgentAction, status: str) -> str:

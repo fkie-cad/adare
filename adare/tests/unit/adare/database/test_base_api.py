@@ -215,30 +215,6 @@ class TestCreateEntity:
 
 
 # ===================================================================
-# update_entity
-# ===================================================================
-
-
-class TestUpdateEntity:
-    def test_updates_fields(self, api):
-        entity = api.create_entity(Item, name="before", category="old")
-        updated = api.update_entity(entity, name="after", category="new")
-        assert updated.name == "after"
-        assert updated.category == "new"
-
-    def test_ignores_unknown_attributes(self, api):
-        entity = api.create_entity(Item, name="item")
-        updated = api.update_entity(entity, nonexistent_field="value")
-        assert updated.name == "item"
-        assert not hasattr(updated, "nonexistent_field")
-
-    def test_raises_database_error_without_session(self, api_no_session):
-        fake_entity = Item(name="x")
-        with pytest.raises(DatabaseError):
-            api_no_session.update_entity(fake_entity, name="y")
-
-
-# ===================================================================
 # delete_entity
 # ===================================================================
 

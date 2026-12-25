@@ -5,13 +5,16 @@ These DTOs provide type-safe request/response objects for dev mode operations,
 enabling consistent interfaces across CLI, REST API, and Web UI.
 """
 
+from __future__ import annotations
+
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from adare.backend.devmode.session import DevModeSnapshot
+if TYPE_CHECKING:
+    from adare.backend.devmode.session import DevModeSnapshot
 
 # =============================================================================
 # Request DTOs

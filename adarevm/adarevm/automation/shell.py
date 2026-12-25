@@ -1,17 +1,30 @@
+import contextlib
 import ctypes
+import locale
 import logging
 import os
 import platform
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from subprocess import PIPE, Popen, TimeoutExpired
+from typing import NamedTuple
 
 log = logging.getLogger(__name__)
 
 # Default user to run commands as when running with elevated privileges
 DEFAULT_RUN_AS_USER = "adare"
-# Default password for Windows privilege dropping (Windows only)
-DEFAULT_RUN_AS_PASSWORD = "adare"
+
+# After a timeout: time a command gets to end on SIGTERM, then time to collect its output.
+KILL_GRACE_SECONDS = 1
+DRAIN_SECONDS = 5
 
 
 def is_admin_windows() -> bool:
@@ -22,17 +35,212 @@ def is_admin_windows() -> bool:
         return False
 
 
-def execute_on_shell(
-    command,
-    cwd: Path = None,
+class BuiltCommand(NamedTuple):
+    """What to hand to Popen, and the readable form for the log."""
+
+    command: str | list[str]
+    shell: bool
+    text: str
+
+
+def _windows_runas(command: str) -> str:
+    """PowerShell that runs ``command`` elevated and relays its output and exit code.
+
+    ShellExecute (``-Verb RunAs``) can't pipe output, so it goes through temp files.
+    """
+    temp_id = uuid.uuid4().hex[:8]
+    stdout_file = f'adare_admin_stdout_{temp_id}.txt'
+    stderr_file = f'adare_admin_stderr_{temp_id}.txt'
+    inner = f'({command}) > "%TEMP%\\{stdout_file}" 2> "%TEMP%\\{stderr_file}"'.replace("'", "''")
+    return (
+        f"$p = Start-Process cmd.exe "
+        f"-ArgumentList '/c {inner}' "
+        f"-Verb RunAs -Wait -PassThru -WindowStyle Hidden; "
+        f"$stdoutFile = Join-Path $env:TEMP '{stdout_file}'; "
+        f"$stderrFile = Join-Path $env:TEMP '{stderr_file}'; "
+        f"if (Test-Path $stdoutFile) {{ "
+        f"Get-Content $stdoutFile -Raw; "
+        f"Remove-Item $stdoutFile -Force -ErrorAction SilentlyContinue }}; "
+        f"if (Test-Path $stderrFile) {{ "
+        f"$e = Get-Content $stderrFile -Raw; "
+        f"if ($e) {{ [Console]::Error.Write($e) }}; "
+        f"Remove-Item $stderrFile -Force -ErrorAction SilentlyContinue }}; "
+        f"exit $p.ExitCode"
+    )
+
+
+def _path_of(env: Mapping[str, str] | None) -> str | None:
+    """The PATH in ``env``; Windows spells the name ``Path``."""
+    return next((value for name, value in (env or {}).items() if name.upper() == 'PATH'), None)
+
+
+def _resolve_windows_executable(command: str | list[str], search_path: str | None) -> str | list[str]:
+    """``command`` with its executable as a full path: CreateProcess ignores the PATH of a custom env."""
+    if isinstance(command, str):
+        try:
+            argv = shlex.split(command, posix=False)
+        except ValueError as e:
+            log.warning(f"Failed to parse command string for path resolution: {e}")
+            return command
+    else:
+        argv = list(command)
+    if not argv:
+        return command
+    resolved = shutil.which(argv[0], path=search_path)
+    if not resolved:
+        log.debug(f"Could not resolve executable '{argv[0]}' in custom PATH")
+        return command
+    log.info(f"Resolved executable '{argv[0]}' to '{resolved}'")
+    return [resolved, *argv[1:]]
+
+
+def build_command(
+    command: str | list[str],
+    *,
+    is_windows: bool,
+    elevated: bool,
+    admin: bool = False,
     shell: bool = False,
     powershell: bool = True,
-    env: dict = None,
-    timeout: float = None,
+    run_as_user: str | None = None,
+    search_path: str | None = None,
+) -> BuiltCommand:
+    """The command line that runs ``command`` with the requested rights (pure, nothing is started).
+
+    :param elevated: the agent itself runs as root / Administrator
+    :param search_path: PATH used to find the executable of a Windows command without a shell
+    """
+    text = command if isinstance(command, str) else " ".join(command)
+
+    if admin and is_windows:
+        if elevated:
+            log.info("Already running as Administrator, executing admin command directly")
+        else:
+            log.info("Running command with elevated privileges (Windows RunAs via cmd.exe)")
+            text, shell = _windows_runas(text), True
+    elif admin:
+        log.info("Running command with elevated privileges (sudo)")
+        if shell or isinstance(command, str):
+            text = f"sudo {text}"
+        elif not elevated:
+            command, text = ['sudo', *command], f"sudo {text}"
+    elif elevated and not is_windows:
+        target_user = run_as_user or DEFAULT_RUN_AS_USER
+        log.info(f"Dropping privileges from root to user '{target_user}'")
+        # bash -c, so redirections and pipes also run as the target user.
+        # TODO: sudo's env_reset / secure_path probably discard the environment passed to Popen
+        # here (a playbook's `env:`, the tools PATH). Not verified on a guest yet.
+        quoted = text.replace("'", "'\\''")
+        text, shell = f"sudo -u {target_user} bash -c '{quoted}'", True
+
+    if shell and is_windows and powershell:
+        # Script block: synchronous execution and proper file I/O flushing
+        argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f"& {{ {text} }}"]
+        return BuiltCommand(argv, shell, text)
+    if shell or (isinstance(command, str) and not is_windows):
+        return BuiltCommand(text, shell, text)
+    if is_windows:
+        return BuiltCommand(_resolve_windows_executable(command, search_path), shell, text)
+    return BuiltCommand(command, shell, text)
+
+
+def _fallback_encoding() -> str:
+    """Encoding of console output that is not UTF-8: the OEM code page on Windows, else the locale's."""
+    return 'oem' if sys.platform == 'win32' else locale.getpreferredencoding(False)
+
+
+def _decode(data: bytes | None) -> str:
+    """Command output as text without carriage returns; bytes no encoding explains become U+FFFD."""
+    if not data:
+        return ''
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        try:
+            text = data.decode(_fallback_encoding(), errors='replace')
+        except LookupError:
+            text = data.decode('utf-8', errors='replace')
+    return text.replace('\r', '')
+
+
+def _kill_tree(process: Popen, is_windows: bool) -> None:
+    """Kill ``process`` and what it started: killing only a shell leaves its children holding the pipes."""
+    if is_windows:
+        try:
+            subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning(f"taskkill failed for PID {process.pid}: {e}")
+        process.kill()
+        return
+    try:
+        # SIGTERM first: sudo passes it on to its command, SIGKILL would only stop sudo.
+        os.killpg(process.pid, signal.SIGTERM)
+        with contextlib.suppress(TimeoutExpired):
+            process.wait(timeout=KILL_GRACE_SECONDS)
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError as e:  # already gone, or a group member of another user
+        log.debug(f"Could not signal process group {process.pid}: {e}")
+        process.kill()
+
+
+def _finish_timed_out(process: Popen, is_windows: bool) -> tuple[bytes | None, bytes | None]:
+    """Kill a timed-out process and return the output it wrote until then."""
+    _kill_tree(process, is_windows)
+    try:
+        return process.communicate(timeout=DRAIN_SECONDS)
+    except TimeoutExpired as e:
+        log.warning(f"Process {process.pid} was killed, but something it started still holds its output open")
+        return e.output, e.stderr
+
+
+def _copy_executable_to_local(command: str | list[str]) -> str | list[str]:
+    """``command`` with its executable (and the files next to it) copied to a local temp directory.
+
+    Windows CreateProcess can't execute files reached through junctions/symlinks to SMB/UNC
+    paths. File I/O over SMB works fine, only execution fails.
+    """
+    exe_path = Path(command[0] if isinstance(command, list) else shlex.split(command, posix=False)[0])
+    local_cache = Path(tempfile.gettempdir()) / 'adare_local_tools' / exe_path.parent.name
+    if not (local_cache / exe_path.name).exists():
+        local_cache.mkdir(parents=True, exist_ok=True)
+        for f in exe_path.parent.iterdir():
+            if f.is_file():
+                shutil.copy2(f, local_cache / f.name)
+        log.info(f"Copied {exe_path.parent} contents to {local_cache}")
+    local_exe = str(local_cache / exe_path.name)
+    return [local_exe, *command[1:]] if isinstance(command, list) else local_exe
+
+
+def _background_result(process: Popen) -> dict:
+    """Result for a background command: its PID, or its output if it exited within 100 ms."""
+    time.sleep(0.1)
+    returncode = process.poll()
+    if returncode is None:
+        log.info(f"Background process {process.pid} started successfully")
+        return {'returncode': None, 'stdout': '', 'stderr': '', 'pid': process.pid, 'background': True}
+
+    stdout, stderr = process.communicate()
+    log.error(f"Background process {process.pid} exited immediately with return code {returncode}")
+    return {
+        'returncode': returncode,
+        'stdout': _decode(stdout),
+        'stderr': _decode(stderr),
+        'pid': process.pid,
+        'background': False,  # Failed to start, not actually running in background
+    }
+
+
+def execute_on_shell(
+    command: str | list[str],
+    cwd: Path | None = None,
+    shell: bool = False,
+    powershell: bool = True,
+    env: dict | None = None,
+    timeout: float | None = None,
     inherit_env: bool = True,
     admin: bool = False,
     background: bool = False,
-    run_as_user: str = None,
+    run_as_user: str | None = None,
 ) -> dict:
     """
     Executes a shell command.
@@ -41,296 +249,74 @@ def execute_on_shell(
     :param shell: If True, execute in shell (Cmd.exe on Windows, default shell on Unix).
     :param powershell: If True, execute in powershell instead of cmd.exe. (Windows only)
     :param env: Dictionary of environment variables to set for the command.
-    :param timeout: Timeout in seconds for the command execution.
+    :param timeout: Timeout in seconds; the command and the processes it started are killed then.
     :param inherit_env: If True, inherit system environment variables (default: True).
     :param admin: If True, run with elevated privileges (Windows: RunAs, Linux: sudo).
     :param background: If True, don't wait for command completion (returns immediately with PID).
-    :param run_as_user: If specified, run as this user. If None and running with elevated privileges, defaults to DEFAULT_RUN_AS_USER.
-    :return: Dictionary containing return code, stdout, and stderr.
+    :param run_as_user: User a root agent on Linux drops to for a command without admin (default: DEFAULT_RUN_AS_USER).
+    :return: Dictionary containing return code, stdout, and stderr. The output is not logged here.
     """
     is_windows = platform.system().lower() == "windows"
+    elevated = is_admin_windows() if is_windows else os.geteuid() == 0
 
-    # Check if running with elevated privileges (root on Linux, Administrator on Windows)
-    is_running_elevated = False
-    if is_windows:
-        is_running_elevated = is_admin_windows()
-    else:
-        is_running_elevated = os.geteuid() == 0
-
-    # Warn if background + timeout specified
     if background and timeout:
         log.warning("background=True specified with timeout - timeout will be ignored for background processes")
 
-    # Handle both string and list commands
-    if isinstance(command, str):
-        command_str = command
-    else:
-        command_str = " ".join(command)
-
-    # Handle privilege management (admin elevation or privilege dropping)
-    if admin:
-        # Elevate privileges
-        if is_windows:
-            if is_running_elevated:
-                # Already Administrator — no wrapper needed, command runs with
-                # the caller's original shell/powershell settings.
-                log.info("Already running as Administrator, executing admin command directly")
-            else:
-                # Not elevated — use Start-Process -Verb RunAs with temp file output capture.
-                # ShellExecute can't pipe output, so redirect to UUID-based temp files.
-                temp_id = uuid.uuid4().hex[:8]
-                stdout_file = f'adare_admin_stdout_{temp_id}.txt'
-                stderr_file = f'adare_admin_stderr_{temp_id}.txt'
-
-                cmd_inner = f'({command_str}) > "%TEMP%\\{stdout_file}" 2> "%TEMP%\\{stderr_file}"'
-                cmd_inner_escaped = cmd_inner.replace("'", "''")
-
-                admin_wrapped = (
-                    f"$p = Start-Process cmd.exe "
-                    f"-ArgumentList '/c {cmd_inner_escaped}' "
-                    f"-Verb RunAs -Wait -PassThru -WindowStyle Hidden; "
-                    f"$stdoutFile = Join-Path $env:TEMP '{stdout_file}'; "
-                    f"$stderrFile = Join-Path $env:TEMP '{stderr_file}'; "
-                    f"if (Test-Path $stdoutFile) {{ "
-                    f"Get-Content $stdoutFile -Raw; "
-                    f"Remove-Item $stdoutFile -Force -ErrorAction SilentlyContinue }}; "
-                    f"if (Test-Path $stderrFile) {{ "
-                    f"$e = Get-Content $stderrFile -Raw; "
-                    f"if ($e) {{ [Console]::Error.Write($e) }}; "
-                    f"Remove-Item $stderrFile -Force -ErrorAction SilentlyContinue }}; "
-                    f"exit $p.ExitCode"
-                )
-                command_str = admin_wrapped
-                shell = True  # Admin wrapper is a PowerShell command, must use shell
-                log.info("Running command with elevated privileges (Windows RunAs via cmd.exe)")
-        else:
-            # Use sudo on Linux
-            command_str = f"sudo {command_str}"
-            log.info("Running command with elevated privileges (sudo)")
-    elif is_running_elevated and not is_windows:
-        # Drop privileges when running with elevated privileges
-        target_user = run_as_user if run_as_user else DEFAULT_RUN_AS_USER
-
-        if is_windows:
-            # Windows: Use PowerShell Start-Process with credentials to run as different user
-            # Escape single quotes in command for PowerShell string
-            escaped_command = command_str.replace("'", "''")
-
-            # Build PowerShell credential and Start-Process command
-            ps_drop_privileges = (
-                f"$pass = ConvertTo-SecureString '{DEFAULT_RUN_AS_PASSWORD}' -AsPlainText -Force; "
-                f"$cred = New-Object System.Management.Automation.PSCredential('{target_user}', $pass); "
-                f"Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command','{escaped_command}' "
-                f"-Credential $cred -Wait -NoNewWindow -PassThru"
-            )
-            command_str = ps_drop_privileges
-            log.info(f"Dropping privileges from Administrator to user '{target_user}'")
-        else:
-            # Linux: Use sudo -u to run as different user
-            # Wrap in bash -c to ensure shell redirections/pipes run as target user
-            escaped_cmd = command_str.replace("'", "'\\''")
-            command_str = f"sudo -u {target_user} bash -c '{escaped_cmd}'"
-            log.info(f"Dropping privileges from root to user '{target_user}'")
-            # Force shell=True since we wrapped in bash -c (needs shell interpretation)
-            shell = True
-
-    # Handle shell mode - wrap in PowerShell or cmd.exe
-    if shell and is_windows and powershell:
-        # Wrap in script block for synchronous execution and proper file I/O flushing
-        wrapped_cmd = f"& {{ {command_str} }}"
-        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", wrapped_cmd]
-    elif not shell and is_windows:
-        # Windows CreateProcess does not automatically resolve executable path from 'env' PATH
-        # We must manually resolve it if a custom env is provided
-        import shlex
-        import shutil
-
-        search_path = None
-        if env:
-            _path_key = next((k for k in env if k.upper() == 'PATH'), None)
-            if _path_key:
-                search_path = env[_path_key]
-        if search_path is None and inherit_env:
-            search_path = os.environ.get('PATH')
-
-        if isinstance(command, str):
-            # Parse the command string to get the executable
-            # We use shlex to properly handle quoted paths
-            try:
-                parts = shlex.split(command, posix=False)
-                if parts:
-                    exe_name = parts[0]
-                    resolved_exe = shutil.which(exe_name, path=search_path)
-                    if resolved_exe:
-                        # Reconstruct the command with the full path
-                        # We only replace the first token
-                        # Note: This is a bit risky if arguments were part of the string but
-                        # shlex.split should yield the executable as first item.
-                        # Ideally, users should pass list for shell=False
-                        log.info(f"Resolved executable '{exe_name}' to '{resolved_exe}'")
-
-                        # Replace the first part of the original string?
-                        # Or just switch to list mode? subprocess handles list better for shell=False
-                        parts[0] = resolved_exe
-                        command = parts  # Switch to list mode with full path
-                    else:
-                        log.debug(f"Could not resolve executable '{exe_name}' in custom PATH")
-            except Exception as e:
-                log.warning(f"Failed to parse command string for path resolution: {e}")
-                command = command_str
-
-        elif isinstance(command, list) and command:
-            # List mode is easier
-            exe_name = command[0]
-            resolved_exe = shutil.which(exe_name, path=search_path)
-            if resolved_exe:
-                log.info(f"Resolved executable '{exe_name}' to '{resolved_exe}'")
-                command[0] = resolved_exe
-            else:
-                log.debug(f"Could not resolve executable '{exe_name}' in custom PATH")
-    elif isinstance(command, list) and not shell:
-        # Linux / shell=True fallback
-        command = command
-    else:
-        # Use command_str for shell mode or when privilege dropping wrapped the command
-        command = command_str
-
-    # Log command execution details
-    log.info(f"Executing command: {command_str}")
-    log.debug(f"Command details - cwd: {cwd}, shell: {shell}, timeout: {timeout}, inherit_env: {inherit_env}")
-    if env:
-        log.debug(f"Custom environment variables: {list(env.keys()) if env else 'None'}")
-
-    # Prepare environment variables
     process_env = None
     if inherit_env:
-        process_env = os.environ.copy()
-        if env:
-            process_env.update(env)
+        process_env = {**os.environ, **(env or {})}
     elif env:
         process_env = env
-    log.info(f"Environment variables for command: {process_env}")
 
-    # Start process with detailed logging
-    import time
+    built = build_command(
+        command,
+        is_windows=is_windows,
+        elevated=elevated,
+        admin=admin,
+        shell=shell,
+        powershell=powershell,
+        run_as_user=run_as_user,
+        search_path=_path_of(env) or (_path_of(os.environ) if inherit_env else None),
+    )
+
+    log.info(f"Executing command: {built.text}")
+    log.debug(f"Command details - cwd: {cwd}, shell: {built.shell}, timeout: {timeout}, inherit_env: {inherit_env}")
+    # Names only, never values: the environment can carry credentials and tokens.
+    overrides = sorted(name for name, value in (env or {}).items() if os.environ.get(name) != value)
+    if overrides:
+        log.debug(f"Environment overrides: {overrides}")
+
+    options = {'stdout': PIPE, 'stderr': PIPE, 'cwd': cwd or None, 'shell': built.shell, 'env': process_env}
+    if not is_windows and not background:
+        options['start_new_session'] = True  # its own process group, so a timeout can kill all of it
 
     start_time = time.time()
-    log.debug(f"Starting process at {start_time}")
-
     try:
-        if cwd:
-            proc = Popen(command, stdout=PIPE, stderr=PIPE, cwd=cwd, shell=shell, env=process_env)
-        else:
-            proc = Popen(command, stdout=PIPE, stderr=PIPE, shell=shell, env=process_env)
+        proc = Popen(built.command, **options)
     except PermissionError as e:
-        if is_windows and not shell:
-            # Windows CreateProcess cannot execute .exe files accessed through
-            # junctions/symlinks to SMB/UNC paths. Copy the executable and its
-            # sibling files (.NET runtime DLLs, configs) to a local temp dir
-            # and retry. File I/O over SMB works fine — only execution fails.
-            import shlex
-            import shutil
-            import tempfile
-
-            log.warning(f"Direct execution failed ({e}), copying to local temp for retry")
-
-            exe_path = Path(command[0] if isinstance(command, list) else shlex.split(command_str, posix=False)[0])
-            local_cache = Path(tempfile.gettempdir()) / 'adare_local_tools' / exe_path.parent.name
-
-            if not (local_cache / exe_path.name).exists():
-                local_cache.mkdir(parents=True, exist_ok=True)
-                for f in exe_path.parent.iterdir():
-                    if f.is_file():
-                        shutil.copy2(f, local_cache / f.name)
-                log.info(f"Copied {exe_path.parent} contents to {local_cache}")
-
-            local_exe = str(local_cache / exe_path.name)
-            if isinstance(command, list):
-                command = [local_exe] + command[1:]
-            else:
-                command = local_exe
-
-            log.info(f"Retrying execution with local copy: {local_exe}")
-            if cwd:
-                proc = Popen(command, stdout=PIPE, stderr=PIPE, cwd=cwd, shell=shell, env=process_env)
-            else:
-                proc = Popen(command, stdout=PIPE, stderr=PIPE, shell=shell, env=process_env)
-        else:
+        if not is_windows or built.shell:
             raise
-
+        log.warning(f"Direct execution failed ({e}), copying to local temp for retry")
+        proc = Popen(_copy_executable_to_local(built.command), **options)
     log.debug(f"Process started with PID: {proc.pid}")
 
-    # Handle background mode - return immediately without waiting
     if background:
-        log.info(f"Background mode enabled - checking if process started successfully (PID: {proc.pid})")
+        return _background_result(proc)
 
-        # Quick non-blocking check if process failed immediately (100ms grace period)
-        time.sleep(0.1)
-        poll_result = proc.poll()
-
-        if poll_result is not None:
-            # Process already exited! This means it failed immediately
-            stdout, stderr = proc.communicate()
-            stdout_str = stdout.decode("utf-8").replace("\r", "") if stdout else ""
-            stderr_str = stderr.decode("utf-8").replace("\r", "") if stderr else ""
-
-            log.error(f"Background process {proc.pid} failed immediately with return code {poll_result}")
-            log.error(f"stdout: {stdout_str}")
-            log.error(f"stderr: {stderr_str}")
-
-            return {
-                'returncode': poll_result,
-                'stdout': stdout_str,
-                'stderr': stderr_str,
-                'pid': proc.pid,
-                'background': False,  # Failed to start, not actually running in background
-            }
-
-        # Process still running after grace period - it started successfully
-        log.info(f"Background process {proc.pid} started successfully")
-        return {
-            'returncode': None,  # Process still running
-            'stdout': '',
-            'stderr': '',
-            'pid': proc.pid,
-            'background': True,
-        }
-
-    # Normal mode - wait for completion
     try:
-        log.debug(f"Waiting for process {proc.pid} to complete (timeout: {timeout})")
         stdout, stderr = proc.communicate(timeout=timeout)
-        execution_time = time.time() - start_time
-        log.debug(f"Process {proc.pid} completed in {execution_time:.2f} seconds")
     except TimeoutExpired:
         execution_time = time.time() - start_time
-        log.error(f"Command timed out after {timeout} seconds (actual time: {execution_time:.2f}s)")
-        log.warning(f"Killing process {proc.pid} due to timeout")
-        proc.kill()
-        stdout, stderr = proc.communicate()
-        log.debug(f"Process {proc.pid} killed and cleaned up")
+        log.error(f"Command timed out after {timeout} seconds (actual time: {execution_time:.2f}s), killing it")
+        stdout, stderr = _finish_timed_out(proc, is_windows)
         return {
             'returncode': -1,
-            'stdout': stdout.decode("utf-8").replace("\r", "") if stdout else "",
+            'stdout': _decode(stdout),
             'stderr': f"Command timed out after {timeout} seconds (killed at {execution_time:.2f}s)\n"
-            + (stderr.decode("utf-8").replace("\r", "") if stderr else ""),
+            + _decode(stderr),
         }
 
-    stdout = stdout.decode("utf-8").replace("\r", "")
-    stderr = stderr.decode("utf-8").replace("\r", "")
-
-    # Always log stdout (even if empty)
-    log.info(f"stdout: {stdout if stdout else ''}")
-
-    # Always log stderr (even if empty)
-    log.info(f"stderr: {stderr if stderr else ''}")
-
-    ret = {'returncode': proc.returncode, 'stdout': stdout, 'stderr': stderr}
-
     execution_time = time.time() - start_time
-    log.info(f"'{command_str}' exited with return code: {ret['returncode']} (execution time: {execution_time:.2f}s)")
-
-    if ret['returncode'] != 0:
-        log.error(f"{command_str} exited with an error (return code {ret['returncode']})")
-
-    return ret
+    level = logging.INFO if proc.returncode == 0 else logging.ERROR
+    log.log(level, f"'{built.text}' exited with return code {proc.returncode} (execution time: {execution_time:.2f}s)")
+    return {'returncode': proc.returncode, 'stdout': _decode(stdout), 'stderr': _decode(stderr)}

@@ -31,6 +31,8 @@ from adare.core.dto.show import (
     TestfunctionListItem,
 )
 from adare.core.result import Result
+from adare.database.exceptions import DatabaseError
+from adare.services.database_reads import UnreadableDatabaseError, read_database
 from adare.services.environment_source import os_label, parse_env_source
 from adare.services.show_run_extras import find_run_project_path, load_run_extras, project_paths_by_name
 
@@ -62,13 +64,18 @@ class ShowService:
     across different frontends.
     """
 
-    def _query_across_projects(self, query_fn: Callable, project_name: str | None = None) -> list:
-        """Run a StructuredDataApi query across all project databases (or only ``project_name``'s)."""
-        from adare.database.api.structured_data import StructuredDataApi
+    def _query_across_projects(
+        self, query_fn: Callable, project_name: str | None = None, skipped: list[str] | None = None
+    ) -> list:
+        """Run a StructuredDataApi query across all project databases (or only ``project_name``'s).
+
+        A project whose database cannot be read is skipped, never migrated: a message naming it is
+        logged and appended to ``skipped``. An unreadable global database raises.
+        """
         from adare.database.compact_hint import check_project_database
 
         all_results = []
-        with StructuredDataApi() as global_api:
+        with read_database() as global_api:
             projects = global_api.get_projects_structured()
 
         for project in projects:
@@ -81,14 +88,18 @@ class ShowService:
             if not db_path.exists():
                 continue
             try:
-                with StructuredDataApi(db_path=db_path) as project_api:
+                with read_database(db_path) as project_api:
                     all_results.extend(query_fn(project_api, project.name))
                 # This path skips ProjectDatabaseApi, so queue the compact hint here.
                 check_project_database(project_path, db_path)
-            except FileNotFoundError:
-                log.warning(f"Project database not found for {project.name}")
-            except OSError as e:
-                log.warning(f"Failed to query project {project.name}: {e}")
+            except (DatabaseError, SQLAlchemyError, OSError) as e:
+                reason = e.reason if isinstance(e, UnreadableDatabaseError) else e
+                message = (
+                    f"Skipped project '{project.name}', its database cannot be read ({reason}). Try: adare db migrate"
+                )
+                log.info(message)
+                if skipped is not None:
+                    skipped.append(message)
 
         return all_results
 
@@ -113,12 +124,14 @@ class ShowService:
             environment_filter = request.environment if request else None
             experiment_filter = request.experiment if request else None
 
+            skipped: list[str] = []
             runs = self._query_across_projects(
                 lambda api, name: api.get_runs_structured(
                     project_name=name,
                     experiment_name=experiment_filter,
                 ),
                 project_name=project_filter,
+                skipped=skipped,
             )
 
             items = [
@@ -148,17 +161,14 @@ class ShowService:
 
             # Newest first across all projects (each project database is queried in turn).
             items.sort(key=_run_started_at, reverse=True)
-            return Result.ok(items)
+            return Result.ok(items, warnings=skipped)
 
-        except FileNotFoundError as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to list runs: {e}")
             return Result.fail(
-                code="RunListError", message=f"Failed to list runs: {e}", solutions=['Check database connection']
-            )
-        except OSError as e:
-            log.error(f"Failed to list runs: {e}")
-            return Result.fail(
-                code="RunListError", message=f"Failed to list runs: {e}", solutions=['Check database connection']
+                code="RunListError",
+                message=f"Failed to list runs: {e}",
+                solutions=['Check the databases: `adare db check --all`'],
             )
 
     def get_run(
@@ -192,8 +202,9 @@ class ShowService:
                     ulid = latest_run_data['id'].iloc[0]
 
             # Search across all project databases for the run
+            skipped: list[str] = []
             all_runs = self._query_across_projects(
-                lambda api, name: api.get_runs_structured(project_name=name, run_ids=[ulid])
+                lambda api, name: api.get_runs_structured(project_name=name, run_ids=[ulid]), skipped=skipped
             )
 
             run = next((r for r in all_runs if r.ulid == ulid), None)
@@ -201,7 +212,7 @@ class ShowService:
                 return Result.fail(
                     code="RunNotFoundError",
                     message=f"Run with ULID {ulid} not found",
-                    solutions=['Use `adare runs list` to find valid run ULIDs'],
+                    solutions=['Use `adare runs list` to find valid run ULIDs', *skipped],
                 )
 
             extras = load_run_extras(self._query_across_projects, run.ulid, run.project_name, run.environment_ulid)
@@ -226,19 +237,12 @@ class ShowService:
 
             return Result.ok(detail)
 
-        except FileNotFoundError as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to get run {ulid}: {e}")
             return Result.fail(
                 code="RunRetrievalError",
                 message=f"Failed to get run: {e}",
-                solutions=['Check database connection', 'Verify the ULID is correct'],
-            )
-        except OSError as e:
-            log.error(f"Failed to get run {ulid}: {e}")
-            return Result.fail(
-                code="RunRetrievalError",
-                message=f"Failed to get run: {e}",
-                solutions=['Check database connection', 'Verify the ULID is correct'],
+                solutions=['Check the databases: `adare db check --all`', 'Verify the ULID is correct'],
             )
 
     def get_run_files(self, ulid: str) -> Result[dict]:
@@ -248,22 +252,23 @@ class ShowService:
         since the caller (a ULID-only route) has no project context.
         """
         try:
+            skipped: list[str] = []
             matches = self._query_across_projects(
-                lambda api, name: [files] if (files := api.get_run_files(ulid)) is not None else []
+                lambda api, name: [files] if (files := api.get_run_files(ulid)) is not None else [], skipped=skipped
             )
             if not matches:
                 return Result.fail(
                     code="RunNotFoundError",
                     message=f"Run with ULID {ulid} not found",
-                    solutions=['Use `adare runs list` to find valid run ULIDs'],
+                    solutions=['Use `adare runs list` to find valid run ULIDs', *skipped],
                 )
             return Result.ok(matches[0])
-        except (FileNotFoundError, OSError) as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to get run files for {ulid}: {e}")
             return Result.fail(
                 code="RunRetrievalError",
                 message=f"Failed to get run files: {e}",
-                solutions=['Check database connection', 'Verify the ULID is correct'],
+                solutions=['Check the databases: `adare db check --all`', 'Verify the ULID is correct'],
             )
 
     def remove_run(self, request: RunRemoveRequest) -> Result[RunRemoveResult]:
@@ -340,7 +345,7 @@ class ShowService:
             return Result.from_exception(e)
         except ArgumentsError as e:
             return Result.from_exception(e)
-        except (SQLAlchemyError, OSError) as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to remove run {request.ulid}: {e}")
             return Result.fail(
                 code="RunRemovalError",
@@ -421,10 +426,8 @@ class ShowService:
         Returns:
             Result[List[ProjectListItem]] with list of projects.
         """
-        from adare.database.api.structured_data import StructuredDataApi
-
         try:
-            with StructuredDataApi() as api:
+            with read_database() as api:
                 projects = api.get_projects_structured()
 
             items = [
@@ -440,12 +443,12 @@ class ShowService:
 
             return Result.ok(items)
 
-        except (SQLAlchemyError, OSError) as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to list projects: {e}")
             return Result.fail(
                 code="ProjectListError",
                 message=f"Failed to list projects: {e}",
-                solutions=['Check database connection'],
+                solutions=['Check the databases: `adare db check --all`'],
             )
 
     # =========================================================================
@@ -462,11 +465,10 @@ class ShowService:
         from pathlib import Path
 
         from adare.database.api.base import GlobalDatabaseApi
-        from adare.database.api.structured_data import StructuredDataApi
         from adare.database.models.global_models import Vm
 
         try:
-            with StructuredDataApi() as api:
+            with read_database() as api:
                 environments = api.get_environments_structured()
 
             # Registered disk per VM, so each environment can be checked against the
@@ -513,12 +515,12 @@ class ShowService:
 
             return Result.ok(items)
 
-        except (SQLAlchemyError, OSError) as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to list environments: {e}")
             return Result.fail(
                 code="EnvironmentListError",
                 message=f"Failed to list environments: {e}",
-                solutions=['Check database connection'],
+                solutions=['Check the databases: `adare db check --all`'],
             )
 
     def get_environment(self, name: str) -> Result[EnvironmentDetail]:
@@ -531,10 +533,8 @@ class ShowService:
         Returns:
             Result[EnvironmentDetail] with environment details.
         """
-        from adare.database.api.structured_data import StructuredDataApi
-
         try:
-            with StructuredDataApi() as api:
+            with read_database() as api:
                 environments = api.get_environments_structured()
 
             # Find the environment by name
@@ -591,12 +591,12 @@ class ShowService:
 
             return Result.ok(detail)
 
-        except (SQLAlchemyError, OSError) as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to get environment {name}: {e}")
             return Result.fail(
                 code="EnvironmentRetrievalError",
                 message=f"Failed to get environment: {e}",
-                solutions=['Check database connection'],
+                solutions=['Check the databases: `adare db check --all`'],
             )
 
     # =========================================================================
@@ -619,12 +619,14 @@ class ShowService:
             wanted_tags = set(tags or [])
             # Tags live in each project's database, so filter on the rows aggregated from them
             # (all requested tags must be present).
+            skipped: list[str] = []
             experiments = self._query_across_projects(
                 lambda api, name: [
                     exp
                     for exp in api.get_experiments_structured(project_name=name)
                     if wanted_tags <= set(exp.tags or [])
-                ]
+                ],
+                skipped=skipped,
             )
             project_paths = project_paths_by_name()
 
@@ -651,21 +653,14 @@ class ShowService:
                 for exp in experiments
             ]
 
-            return Result.ok(items)
+            return Result.ok(items, warnings=skipped)
 
-        except FileNotFoundError as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to list experiments: {e}")
             return Result.fail(
                 code="ExperimentListError",
                 message=f"Failed to list experiments: {e}",
-                solutions=['Check database connection'],
-            )
-        except OSError as e:
-            log.error(f"Failed to list experiments: {e}")
-            return Result.fail(
-                code="ExperimentListError",
-                message=f"Failed to list experiments: {e}",
-                solutions=['Check database connection'],
+                solutions=['Check the databases: `adare db check --all`'],
             )
 
     def get_experiment(self, name: str = None, ulid: str = None, dotnotation: str = None) -> Result[ExperimentDetail]:
@@ -683,8 +678,9 @@ class ShowService:
             Result[ExperimentDetail] with experiment details.
         """
         try:
+            skipped: list[str] = []
             experiments = self._query_across_projects(
-                lambda api, proj_name: api.get_experiments_structured(project_name=proj_name)
+                lambda api, proj_name: api.get_experiments_structured(project_name=proj_name), skipped=skipped
             )
 
             # Find the experiment by name, ulid, or dotnotation
@@ -701,7 +697,7 @@ class ShowService:
                 return Result.fail(
                     code="ExperimentNotFoundError",
                     message=f"Experiment '{identifier}' not found",
-                    solutions=['Use `adare experiment list` to list available experiments'],
+                    solutions=['Use `adare experiment list` to list available experiments', *skipped],
                 )
 
             detail = ExperimentDetail(
@@ -724,19 +720,12 @@ class ShowService:
 
             return Result.ok(detail)
 
-        except FileNotFoundError as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to get experiment: {e}")
             return Result.fail(
                 code="ExperimentRetrievalError",
                 message=f"Failed to get experiment: {e}",
-                solutions=['Check database connection'],
-            )
-        except OSError as e:
-            log.error(f"Failed to get experiment: {e}")
-            return Result.fail(
-                code="ExperimentRetrievalError",
-                message=f"Failed to get experiment: {e}",
-                solutions=['Check database connection'],
+                solutions=['Check the databases: `adare db check --all`'],
             )
 
     # =========================================================================
@@ -753,10 +742,8 @@ class ShowService:
         Returns:
             Result[List[TestfunctionListItem]] with list of testfunctions.
         """
-        from adare.database.api.structured_data import StructuredDataApi
-
         try:
-            with StructuredDataApi() as api:
+            with read_database() as api:
                 testfunctions = api.get_testfunctions_structured(include_parameters=True, testfunction_file=file_name)
 
             items = [
@@ -780,12 +767,12 @@ class ShowService:
 
             return Result.ok(items)
 
-        except (SQLAlchemyError, OSError) as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to list testfunctions: {e}")
             return Result.fail(
                 code="TestfunctionListError",
                 message=f"Failed to list testfunctions: {e}",
-                solutions=['Check database connection'],
+                solutions=['Check the databases: `adare db check --all`'],
             )
 
     def get_testfunction(self, dotnotation: str) -> Result[TestfunctionDetail]:
@@ -798,10 +785,8 @@ class ShowService:
         Returns:
             Result[TestfunctionDetail] with testfunction details.
         """
-        from adare.database.api.structured_data import StructuredDataApi
-
         try:
-            with StructuredDataApi() as api:
+            with read_database() as api:
                 testfunctions = api.get_testfunctions_structured(include_parameters=True)
 
             # Find the testfunction by dotnotation
@@ -831,10 +816,10 @@ class ShowService:
 
             return Result.ok(detail)
 
-        except (SQLAlchemyError, OSError) as e:
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
             log.error(f"Failed to get testfunction {dotnotation}: {e}")
             return Result.fail(
                 code="TestfunctionRetrievalError",
                 message=f"Failed to get testfunction: {e}",
-                solutions=['Check database connection'],
+                solutions=['Check the databases: `adare db check --all`'],
             )

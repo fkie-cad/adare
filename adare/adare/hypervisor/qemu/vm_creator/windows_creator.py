@@ -31,6 +31,7 @@ from adare.hypervisor.qemu.vm_creator.os_catalog import (
 from adare.hypervisor.qemu.vm_creator.playbook_creator import _QMP, PlaybookVMCreationError, PlaybookVMCreator
 from adare.hypervisor.qemu.vm_creator.progress import (
     QemuInstallTerminated,
+    start_qemu,
     terminate_qemu_on_exit,
     wait_for_qemu_exit,
 )
@@ -803,11 +804,7 @@ def _run_qemu_install_phase(
     log.info(f'Starting QEMU {phase_label}: {" ".join(cmd)}')
     log.info(f'UEFI serial log at {serial_log}')
 
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    process = start_qemu(cmd)
 
     # Send repeated keypresses during early boot:
     # x86_64: catches "Press any key to boot from CD or DVD..." prompt.

@@ -192,7 +192,7 @@ class TestDevSessionActivity:
         return _make_project(tmp_path, lambda _conn, _root: None)
 
     def _compact(self, target, global_db, alive):
-        with patch('adare.backend.devmode.vm_state_checker.is_vm_running', side_effect=alive) as probe:
+        with patch('adare.backend.devmode.vm_state_checker.vm_running_state', side_effect=alive) as probe:
             entry = maintenance.compact_database(target, global_db_path=global_db)
         return entry, probe
 
@@ -207,7 +207,7 @@ class TestDevSessionActivity:
         probe.assert_called_once_with('vm-S1', 'qemu')
 
         other = maintenance.DatabaseTarget('global', global_db)
-        with patch('adare.backend.devmode.vm_state_checker.is_vm_running', return_value=True):
+        with patch('adare.backend.devmode.vm_state_checker.vm_running_state', return_value=True):
             assert maintenance.compact_database(other, global_db_path=global_db).status == 'in-use'
 
     def test_a_running_row_whose_vm_is_gone_is_stale(self, tmp_path, plain_project):
@@ -216,6 +216,15 @@ class TestDevSessionActivity:
         entry, probe = self._compact(plain_project, global_db, lambda _vm, _hv: False)
 
         assert entry.status == 'compacted', entry.message
+        probe.assert_called_once()
+
+    def test_a_session_whose_vm_cannot_be_checked_blocks(self, tmp_path, plain_project):
+        global_db = _global_db(tmp_path / 'global.db', [_session('S1')])
+
+        entry, probe = self._compact(plain_project, global_db, lambda _vm, _hv: None)
+
+        assert entry.status == 'in-use'
+        assert 'dev session S1' in entry.message
         probe.assert_called_once()
 
     def test_a_session_that_changed_state_recently_blocks_without_asking_the_hypervisor(self, tmp_path, plain_project):

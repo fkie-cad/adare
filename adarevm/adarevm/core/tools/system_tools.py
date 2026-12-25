@@ -702,13 +702,13 @@ class SystemToolsMixin:
                 # Use Linux platform functions
                 from adarevm.platforms.linux import detect_package_manager, get_installed_packages, get_os_info
 
-                system_info['os_info'] = get_os_info()
+                system_info['os_info'] = await asyncio.to_thread(get_os_info)
 
                 # Detect package manager and get packages
-                package_manager = detect_package_manager()
+                package_manager = await asyncio.to_thread(detect_package_manager)
                 if package_manager:
                     system_info['package_manager'] = package_manager
-                    system_info['installed_packages'] = get_installed_packages(package_manager)
+                    system_info['installed_packages'] = await asyncio.to_thread(get_installed_packages, package_manager)
                     log.info(f"Found {len(system_info['installed_packages'])} packages using {package_manager}")
 
             collection_time = time.time() - collection_start
@@ -938,9 +938,9 @@ class SystemToolsMixin:
                 local_dt = None
 
                 if platform_name == 'windows':
-                    tz_string, local_dt = self._get_windows_timezone(utc_dt)
+                    tz_string, local_dt = await asyncio.to_thread(self._get_windows_timezone, utc_dt)
                 elif platform_name == 'linux':
-                    tz_string, local_dt = self._get_linux_timezone(utc_dt)
+                    tz_string, local_dt = await asyncio.to_thread(self._get_linux_timezone, utc_dt)
                 else:
                     log.warning(f"Timezone detection not supported on platform: {platform_name}")
 

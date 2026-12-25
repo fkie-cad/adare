@@ -10,6 +10,7 @@ import hmac
 import json
 import logging
 import platform
+from collections.abc import Coroutine
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,27 @@ from adarevm.core.tools.gui_tools import GUIToolsMixin
 from adarevm.core.tools.icon_tools import IconToolsMixin
 from adarevm.core.tools.system_tools import SystemToolsMixin
 from adarevm.core.tools.test_tools import TestToolsMixin
+
+MAX_LOGGED_VALUE = 200
+
+
+def loggable_params(params: dict[str, Any]) -> dict[str, Any]:
+    """Tool parameters for the log: names instead of environment values, long strings (archives) cut."""
+    shown = {}
+    for name, value in params.items():
+        if name == 'env' and value:
+            value = sorted(value) if isinstance(value, dict) else '(not shown)'
+        elif name == 'commands' and isinstance(value, list):  # chain_commands nests whole tool calls
+            value = [
+                {**c, 'params': loggable_params(c['params'])}
+                if isinstance(c, dict) and isinstance(c.get('params'), dict)
+                else c
+                for c in value
+            ]
+        elif isinstance(value, str) and len(value) > MAX_LOGGED_VALUE:
+            value = f'{value[:MAX_LOGGED_VALUE]}... ({len(value)} characters)'
+        shown[name] = value
+    return shown
 
 
 class AdareVMServer(GUIToolsMixin, TestToolsMixin, SystemToolsMixin, FileToolsMixin, IconToolsMixin):
@@ -106,11 +128,11 @@ class AdareVMServer(GUIToolsMixin, TestToolsMixin, SystemToolsMixin, FileToolsMi
         # Test management state
         self.testfunctions_dir: Path | None = None
         self.current_variables: dict[str, Any] = {}
-        self._testfunction_cache: dict | None = None  # Cache discovered testfunctions
-
         # Task management for non-blocking tool execution
         self.running_tasks: dict[str, asyncio.Task] = {}
         self.client_tasks: dict[websockets.WebSocketServerProtocol, set[str]] = {}
+        # The event loop keeps only weak references to tasks: hold on to the ones nobody awaits.
+        self._background_tasks: set[asyncio.Task] = set()
 
         # Tool registry: exactly the tools the protocol declares
         self.tools = {}
@@ -118,6 +140,11 @@ class AdareVMServer(GUIToolsMixin, TestToolsMixin, SystemToolsMixin, FileToolsMi
             handler = getattr(self, f"_{tool.value}", None)
             assert handler is not None, f"protocol tool {tool.value!r} has no _{tool.value} handler"
             self.tools[tool.value] = handler
+
+    def _start_background_task(self, coroutine: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(coroutine)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     async def start_server(self):
         """Start the WebSocket server."""
@@ -257,7 +284,7 @@ class AdareVMServer(GUIToolsMixin, TestToolsMixin, SystemToolsMixin, FileToolsMi
         tool_name = message.get('tool')
         params = message.get('params', {})
 
-        log.info(f"Tool call: {tool_name} with params: {params}")
+        log.info(f"Tool call: {tool_name} with params: {loggable_params(params)}")
 
         try:
             if tool_name not in self.tools:
@@ -277,7 +304,7 @@ class AdareVMServer(GUIToolsMixin, TestToolsMixin, SystemToolsMixin, FileToolsMi
             self.client_tasks[websocket].add(task_id)
 
             # Create completion handler that will send result when task finishes
-            asyncio.create_task(self._handle_task_completion(task_id, websocket, call_id))
+            self._start_background_task(self._handle_task_completion(task_id, websocket, call_id))
 
             log.debug(f"[{call_id[:8]}] Started background task for {tool_name}")
 
@@ -319,7 +346,8 @@ class AdareVMServer(GUIToolsMixin, TestToolsMixin, SystemToolsMixin, FileToolsMi
                         pass
                     except Exception as e:
                         log.warning(f"Error cancelling task {task_id}: {e}")
-                del self.running_tasks[task_id]
+                # awaiting it above may have let _handle_task_completion remove it already
+                self.running_tasks.pop(task_id, None)
 
     async def _handle_task_completion(self, task_id: str, websocket, call_id: str):
         """Handle completion of a background tool execution task."""
@@ -354,10 +382,3 @@ class AdareVMServer(GUIToolsMixin, TestToolsMixin, SystemToolsMixin, FileToolsMi
                 del self.running_tasks[task_id]
             if websocket in self.client_tasks and task_id in self.client_tasks[websocket]:
                 self.client_tasks[websocket].discard(task_id)
-
-    async def broadcast_event(self, event_type: str, data: dict[str, Any]):
-        """Broadcast an event to all connected clients."""
-        if self.clients:
-            event_msg = EventMessage(event_type=event_type, data=data)
-            message = event_msg.to_json()
-            await asyncio.gather(*[client.send(message) for client in self.clients], return_exceptions=True)

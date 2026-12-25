@@ -148,13 +148,13 @@ class TestActionsExecutor:
         if not self.host_test_executor:
             from adare.backend.experiment.host_test_executor import HostTestExecutor
 
-            playbook_dir = getattr(self.playbook, 'directory', self.experiment_run_directory)
-
             self.host_test_executor = HostTestExecutor(
                 action_executor=action_executor,
                 mcp_client=target_resolver.mcp_client,
-                playbook_dir=playbook_dir,
+                # Images in the parameters are given relative to the folder of the playbook
+                playbook_dir=target_resolver.experiment_dir,
                 experiment_dir=self.experiment_run_directory,
+                os_key=target_resolver.os_key,
             )
             log.debug("Test Executor: Created HostTestExecutor")
 

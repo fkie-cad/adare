@@ -30,7 +30,8 @@ from adare.config import TIMESTAMP_FORMAT
 from adare.database.api.base import ProjectDatabaseApi
 
 # internal imports
-from adare.database.models.project_models import Event, ExperimentRun, Result
+from adare.database.models.project_models import AbstractTest, Event, ExperimentRun, Result, TestEvent
+from adare.database.models.run_verdict import test_key
 from adarelib.constants import StatusEnum
 
 log = logging.getLogger(__name__)
@@ -78,6 +79,20 @@ def _remote_ulid(entity, kind: str, local_id: str) -> str:
             f'Publish/submit the {kind} first, then sync (adare web sync).'
         )
     return remote
+
+
+def _published_test(event: TestEvent) -> AbstractTest | None:
+    """The test row that knows the server ULID of the test this event is about.
+
+    A reload can give a test a new row (see ``ExperimentApi.refresh_experiment``), and a sync
+    records the ULID on the rows the experiment has now. The event keeps the row of its time,
+    which in older databases may also belong to another experiment.
+    """
+    experiment = event.experiment_run.experiment if event.experiment_run else None
+    for test in experiment.abstract_tests if experiment else []:
+        if test.remote_ulid and test_key(test) == test_key(event.abstract_test):
+            return test
+    return event.abstract_test
 
 
 class SerializeApi(ProjectDatabaseApi):
@@ -130,7 +145,7 @@ class SerializeApi(ProjectDatabaseApi):
             event_dict['action_data'] = event.action_data
         elif event_type == 'test_event':
             event_dict['abstract_test_ulid'] = _remote_ulid(
-                event.abstract_test,
+                _published_test(event),
                 'abstract test',
                 event.abstract_test.id if event.abstract_test else '?',
             )

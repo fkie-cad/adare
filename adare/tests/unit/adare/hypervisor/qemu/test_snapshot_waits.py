@@ -74,4 +74,5 @@ def test_virsh_agent_return_parses_the_return_object(stdout, returncode, expecte
     completed = SimpleNamespace(stdout=stdout, returncode=returncode)
     with patch.object(snapshots.subprocess, 'run', return_value=completed) as run:
         assert SnapshotMixin._virsh_agent_return(vm, {'execute': 'guest-ping'}) == expected
-    assert run.call_args.args[0][:3] == ['virsh', 'qemu-agent-command', 'dom']
+    argv = run.call_args.args[0]
+    assert (argv[:2], argv[3:5]) == (['virsh', '-c'], ['qemu-agent-command', 'dom'])

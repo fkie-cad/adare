@@ -2,8 +2,10 @@
 
 import contextlib
 import logging
+import os
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -20,8 +22,35 @@ log = logging.getLogger(__name__)
 _TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 
 
+# How much of QEMU's stderr an error report carries: the reason for the exit comes last.
+STDERR_TAIL_BYTES = 4000
+
+
 class QemuInstallTerminated(Exception):
     """A termination signal arrived while a QEMU child was still running."""
+
+
+def start_qemu(cmd: list[str]) -> subprocess.Popen:
+    """Start a QEMU that may run for hours; read its stderr with :func:`qemu_stderr` once it exited.
+
+    stderr goes to an unnamed temporary file, not to a pipe: nobody reads while QEMU runs, and a
+    full pipe (64 KiB of warnings) would block it for good.
+    """
+    output = tempfile.TemporaryFile()  # noqa: SIM115 -- lives as long as the process object
+    process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=output)
+    process.stderr = output
+    return process
+
+
+def qemu_stderr(process: subprocess.Popen) -> str:
+    """The end of what an exited QEMU from :func:`start_qemu` wrote to stderr ('' if nothing)."""
+    output = process.stderr
+    if output is None:
+        return ''
+    with contextlib.suppress(OSError, ValueError):
+        output.seek(max(0, output.seek(0, os.SEEK_END) - STDERR_TAIL_BYTES))
+        return str(output.read(), errors='replace').strip()
+    return ''
 
 
 def reap_qemu(process: subprocess.Popen, label: str = 'VM installation') -> None:
@@ -116,13 +145,9 @@ def wait_for_qemu_exit(
             elapsed = time.monotonic() - start
             log.info(f'{label} completed in {elapsed / 60:.1f} minutes (exit code: {retcode})')
 
-            # Capture stderr for diagnostics (non-blocking read of piped output)
-            stderr_output = ''
-            if process.stderr:
-                with contextlib.suppress(OSError, ValueError):
-                    stderr_output = process.stderr.read().decode(errors='replace').strip()
-                if stderr_output:
-                    log.info(f'{label} QEMU stderr: {stderr_output[:2000]}')
+            stderr_output = qemu_stderr(process)
+            if stderr_output:
+                log.info(f'{label} QEMU stderr: {stderr_output}')
 
             if retcode != 0:
                 raise subprocess.CalledProcessError(retcode, process.args, stderr=stderr_output)

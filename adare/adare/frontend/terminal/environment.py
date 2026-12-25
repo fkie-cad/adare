@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 # external imports
 import logging
+from typing import TYPE_CHECKING
 
-import pandas as pd
 from rich.layout import Layout
 from rich.panel import Panel
 from rich.table import Table
@@ -10,6 +12,9 @@ from rich.text import Text
 # internal imports
 from adare.database.api.frontend import DataRetrievalApi
 from adare.frontend.terminal.console import DefaultConsole, TagsText, pad_string_to_length
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 log = logging.getLogger(__name__)
 

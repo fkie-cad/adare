@@ -56,7 +56,6 @@ from adare.backend.experiment.exceptions import (
     ExperimentNotChanged,
 )
 from adare.backend.experiment.run import experiment_run as backend_experiment_run
-from adare.backend.experiment.run import experiment_test as backend_experiment_test
 from adare.config.configdirectory import STATE_DIR
 from adare.core.dto.experiment import (
     ExperimentCleanResult,
@@ -381,25 +380,6 @@ class ExperimentService:
             return Result(success=False, error=add_result.error)
 
         return Result.ok(experiment_name)
-
-    def test(self, project_path: Path, name: str, environment_name: str) -> Result[None]:
-        """
-        Run experiment tests without full execution (dry-run).
-
-        Args:
-            project_path: Path to the project
-            name: Experiment name
-            environment_name: Environment to test against
-
-        Returns:
-            Result[None] on success, or error information on failure.
-        """
-        try:
-            backend_experiment_test(project_path, name, environment_name)
-            return Result.ok(None)
-
-        except ExperimentDirectoryDoesNotExistError as e:
-            return Result.from_exception(e)
 
     async def run(
         self,

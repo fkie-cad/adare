@@ -47,22 +47,26 @@ export function formatDateTime(value: unknown): string {
 
 /**
  * Return a human-readable relative time string, e.g. "2 minutes ago",
- * "just now", "3 days ago", or "—" for null/undefined/invalid input.
+ * "just now", "in 3 days", or "—" for null/undefined/invalid input.
  */
 export function formatRelativeTime(value: unknown): string {
   const d = parseTimestamp(value)
   if (!d) return '—'
 
   const diffMs = Date.now() - d.getTime()
-  const diffSec = Math.round(diffMs / 1000)
-  if (Math.abs(diffSec) < 10) return 'just now'
-  if (Math.abs(diffSec) < 60) return `${diffSec} seconds ago`
+  const relative = (count: number, unit: string) => {
+    const text = `${count} ${unit}${count === 1 ? '' : 's'}`
+    return diffMs < 0 ? `in ${text}` : `${text} ago`
+  }
+
+  const diffSec = Math.round(Math.abs(diffMs) / 1000)
+  if (diffSec < 10) return 'just now'
+  if (diffSec < 60) return relative(diffSec, 'second')
   const diffMin = Math.round(diffSec / 60)
-  if (Math.abs(diffMin) < 60) return `${diffMin} minute${diffMin === 1 ? '' : 's'} ago`
+  if (diffMin < 60) return relative(diffMin, 'minute')
   const diffHr = Math.round(diffMin / 60)
-  if (Math.abs(diffHr) < 24) return `${diffHr} hour${diffHr === 1 ? '' : 's'} ago`
-  const diffDay = Math.round(diffHr / 24)
-  return `${diffDay} day${diffDay === 1 ? '' : 's'} ago`
+  if (diffHr < 24) return relative(diffHr, 'hour')
+  return relative(Math.round(diffHr / 24), 'day')
 }
 
 /**

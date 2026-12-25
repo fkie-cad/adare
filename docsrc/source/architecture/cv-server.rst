@@ -37,61 +37,39 @@ Four MCP tools are registered:
 Detection Methods
 =================
 
-Icon detection (``find_icon``) uses a three-stage cascade. Each stage is
-tried in order; as soon as one succeeds, the result is returned.
+Icon detection (``find_icon``) runs several independent stages at the same time
+and merges their matches. A stage that fails does not affect the others.
 
-Template Matching (primary)
----------------------------
+.. list-table:: Stages
+   :header-rows: 1
+   :widths: 28 10 62
 
-The fastest and most reliable method for GUI icons. Uses OpenCV
-``matchTemplate`` with normalised cross-correlation (``TM_CCOEFF_NORMED``).
-A threshold (default 0.8) controls the minimum match quality. Template
-matching works well when the icon appears at the same scale and orientation
-as the reference image.
+   * - Stage
+     - Weight
+     - Purpose
+   * - Canny edges, scales 0.1-10x
+     - 1.0
+     - Compares outlines, so it tolerates other colors and light or dark themes.
+   * - Grayscale template, scales 0.1-10x
+     - 0.95
+     - Pixel-exact matches at other sizes. Transparent pixels are masked.
+   * - SIFT
+     - 0.90
+     - Keypoint matching for complex or gradient icons.
+   * - ORB
+     - 0.85
+     - Keypoint matching, only for textured icons (decided by Laplacian variance):
+       on flat icons it would match text edges.
+   * - Template at 1.0x
+     - 0.80
+     - Catch-all with a relaxed threshold.
 
-Implemented in ``TemplateMatcher`` (``adare_cv_server.feature_matching``).
+Each similarity is multiplied by the weight of its stage. A global non-maximum
+suppression (IoU 0.5) then removes duplicates. The result lists locations,
+similarities, box sizes and the methods that found each location.
 
-SIFT Feature Matching (second)
-------------------------------
-
-Scale-Invariant Feature Transform. Detects keypoints and computes
-descriptors in both the icon and the screenshot, then matches them using a
-brute-force matcher with Lowe's ratio test (default ratio 0.8). Matched
-keypoints are clustered (DBSCAN) and a homography is computed to determine
-the icon's position.
-
-SIFT handles scale changes and minor rotations, making it useful when the
-icon may appear at a different size than the reference. Candidates are
-validated by ``RegionValidator``, which crops the matched region and
-compares it to the template via normalised cross-correlation to reject
-false positives from scattered keypoint matches.
-
-Implemented in ``SIFTMatcher`` (``adare_cv_server.feature_matching``).
-
-ORB Feature Matching (third)
------------------------------
-
-Oriented FAST and Rotated BRIEF. Faster than SIFT but more prone to false
-positives. Uses a brute-force matcher with Hamming distance and the same
-DBSCAN clustering and homography pipeline. Candidates are also validated by
-``RegionValidator``.
-
-ORB is the final feature-based fallback before returning no matches.
-
-Implemented in ``ORBMatcher`` (``adare_cv_server.feature_matching``).
-
-Region Validation
------------------
-
-After SIFT or ORB proposes a candidate location, ``RegionValidator``
-(``adare_cv_server.image_processing``) crops that region from the
-screenshot, resizes it to match the icon dimensions, and computes a
-normalised cross-correlation score. Candidates below the minimum similarity
-threshold (default 0.3) are rejected. This step catches false positives
-where keypoints match background texture rather than the actual icon.
-
-Icons with transparency are handled by applying an alpha mask that zeros
-out transparent pixels before comparison.
+The matchers are in ``adare_cv_server.feature_matching``, the stages and the
+merging in ``adare_cv_server.server``.
 
 
 Text Detection
@@ -136,7 +114,10 @@ experiment can pin its own in ``metadata.yml``:
      # lang: latin    # rapidocr only: latin (default) or en
 
 ``ADARE_OCR_THREADS`` sets the onnxruntime threads per server (default 4); it
-changes speed only, not results.
+changes speed only, not results. ``ADARE_CV_THREADS`` does the same for the
+multi-scale icon search (default 4). ``ADARE_CV_MAX_THREADS`` caps the busy
+matching threads of one server (default: half the CPUs, at most 8), and
+``ADARE_CV_PARALLEL_STAGES=0`` runs the stages one after another.
 
 **Model pinning.** RapidOCR model files are pinned by sha256
 (``OCRProfiles`` in ``adare_cv_server.constants``). On first use they are

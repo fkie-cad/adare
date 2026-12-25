@@ -11,8 +11,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-
-from fastmcp import Client
+from typing import Any
 
 from adare.types.playbook import (
     BestConfidenceStrategy,
@@ -42,6 +41,44 @@ class TargetMatch:
     method: str  # 'image', 'text', 'position'
     region: tuple[int, int, int, int] | None = None  # x, y, width, height
     text: str | None = None  # Original text for text matches
+
+
+class TargetResolutionError(RuntimeError):
+    """The screen could not be searched, so nothing is known about the target.
+
+    Not the same as "target not found" (``None``): that is a finding, and makes a
+    ``not_exists`` condition true.
+    """
+
+
+class CVServerClient:
+    """Calls the tools of one cv-server; any failure is a :class:`TargetResolutionError`."""
+
+    def __init__(self, url: str, timeout: float = 120.0):
+        self.url = url
+        self.timeout = timeout
+
+    async def call_tool(self, tool: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Call ``tool`` and return its result dict."""
+        # fastmcp takes about a second to import, which every CLI command would pay
+        import httpx
+        from fastmcp import Client
+        from fastmcp.exceptions import FastMCPError
+        from mcp.shared.exceptions import McpError
+
+        try:
+            async with Client(self.url, timeout=self.timeout) as client:
+                result = await client.call_tool(tool, params)
+            data = result.data
+            if data is None and result.content:
+                data = json.loads(result.content[0].text)
+        except (FastMCPError, McpError, httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
+            raise TargetResolutionError(f"CV server at {self.url}: {tool} failed: {type(e).__name__}: {e}") from e
+        if not isinstance(data, dict):
+            raise TargetResolutionError(f"CV server at {self.url}: {tool} returned no result")
+        if data.get("error"):
+            raise TargetResolutionError(f"CV server at {self.url}: {tool} failed: {data['error']}")
+        return data
 
 
 class MCPTargetResolver:
@@ -79,13 +116,11 @@ class MCPTargetResolver:
         """
         self.experiment_dir = experiment_dir
         self.images_dir = experiment_dir / "img" if experiment_dir else None
-        self.mcp_gui_url = mcp_gui_url
+        self.mcp_client = CVServerClient(mcp_gui_url)
         self.experiment_run_ulid = experiment_run_ulid
         self.confidence_floor = confidence_floor
-        self._connection_tested = False
-        self._connection_available = False
         self._vm_client = vm_client
-        self._os_key = os_key
+        self.os_key = os_key
         self._icon_library = None  # lazily constructed IconLibrary
 
     def set_vm_client(self, vm_client) -> None:
@@ -99,7 +134,7 @@ class MCPTargetResolver:
         if self._icon_library is None:
             from adare.backend.experiment.icon_library import IconLibrary
 
-            self._icon_library = IconLibrary(os_key=self._os_key, vm_client=self._vm_client)
+            self._icon_library = IconLibrary(os_key=self.os_key, vm_client=self._vm_client)
         return self._icon_library
 
     def _select_match_by_strategy(
@@ -273,32 +308,6 @@ class MCPTargetResolver:
             log.warning(f"SmallestStrategy: {len(smallest_matches)} matches tied with area {min_area}, using first")
         return smallest_matches[0]
 
-    async def test_mcp_connection(self) -> bool:
-        """
-        Test if MCP GUI server is available.
-
-        Returns:
-            True if MCP server is reachable, False otherwise
-        """
-        if self._connection_tested:
-            return self._connection_available
-
-        try:
-            async with Client(self.mcp_gui_url) as client:
-                # Try to call a simple tool to test connection
-                await client.list_tools()
-                self._connection_available = True
-                log.info(f"MCP GUI server connection successful at {self.mcp_gui_url}")
-        except (OSError, ConnectionError, TimeoutError, RuntimeError) as e:
-            self._connection_available = False
-            log.warning(f"MCP GUI server not available at {self.mcp_gui_url}: {e}")
-            log.warning("Target resolution will fail for image/text targets. Consider:")
-            log.warning("1. Starting the MCP GUI server")
-            log.warning("2. Using position-based targets instead")
-
-        self._connection_tested = True
-        return self._connection_available
-
     async def resolve_target(
         self, target: Target, screenshot_base64: str = None, offset_x: int = 0, offset_y: int = 0
     ) -> TargetMatch | None:
@@ -312,68 +321,34 @@ class MCPTargetResolver:
             offset_y: Y offset for coordinates
 
         Returns:
-            TargetMatch if found, None otherwise
+            TargetMatch if found, None if the target is not on the screenshot
+
+        Raises:
+            TargetResolutionError: If the screenshot could not be searched
+            FileNotFoundError: If the image file of the target does not exist
         """
-        try:
-            reference_coords = None
+        reference_coords = None
 
-            # Handle ClosestToStrategy with target reference
-            if isinstance(target.strategy, ClosestToStrategy) and (target.strategy.text or target.strategy.image):
-                result = await self._resolve_closest_to_reference(target, screenshot_base64, offset_x, offset_y)
-                if result is None:
-                    return None
-                reference_coords, screenshot_base64, offset_x, offset_y = result
-
-            # Direct position coordinates
-            if target.position:
-                return TargetMatch(coordinates=tuple(target.position), confidence=1.0, method='position')
-
-            # Require screenshot data for image/icon/text targets
-            if (target.image or target.text or target.icon) and not screenshot_base64:
-                log.error("Screenshot data required for image/icon/text targets")
+        # Handle ClosestToStrategy with target reference
+        if isinstance(target.strategy, ClosestToStrategy) and (target.strategy.text or target.strategy.image):
+            result = await self._resolve_closest_to_reference(target, screenshot_base64, offset_x, offset_y)
+            if result is None:
                 return None
+            reference_coords, screenshot_base64, offset_x, offset_y = result
 
-            # Connect to MCP GUI server and resolve image, icon, or text target
-            try:
-                log.debug(f"Connecting to MCP GUI server at {self.mcp_gui_url}")
-                timeout = 120.0  # 2 minute timeout for PaddleOCR operations
-                async with Client(self.mcp_gui_url, timeout=timeout) as client:
-                    if target.icon:
-                        return await self._resolve_icon_target(
-                            client, target, screenshot_base64, offset_x, offset_y, reference_coords
-                        )
-                    if target.image:
-                        return await self._resolve_image_target(
-                            client, target, screenshot_base64, offset_x, offset_y, reference_coords
-                        )
-                    if target.text:
-                        return await self._resolve_text_target(
-                            client, target, screenshot_base64, offset_x, offset_y, reference_coords
-                        )
+        # Direct position coordinates
+        if target.position:
+            return TargetMatch(coordinates=tuple(target.position), confidence=1.0, method='position')
 
-            except FileNotFoundError:
-                raise
-            except (
-                OSError,
-                ConnectionError,
-                TimeoutError,
-                RuntimeError,
-                json.JSONDecodeError,
-                ValueError,
-                KeyError,
-            ) as mcp_error:
-                log.error(f"MCP connection failed: {mcp_error}", exc_info=True)
-                log.error(f"Ensure MCP GUI server is running at {self.mcp_gui_url}")
-                return None
-
+        if not (target.image or target.text or target.icon):
             log.warning(f"Target has no valid resolution method: {target}")
             return None
+        if not screenshot_base64:
+            raise TargetResolutionError("Screenshot data required for image/icon/text targets")
 
-        except FileNotFoundError:
-            raise
-        except (OSError, ConnectionError, TimeoutError, RuntimeError, json.JSONDecodeError, ValueError, KeyError) as e:
-            log.error(f"Error resolving target via MCP: {e}")
-            return None
+        if target.text and not (target.icon or target.image):
+            return await self._resolve_text_target(target, screenshot_base64, offset_x, offset_y, reference_coords)
+        return await self._resolve_image_target(target, screenshot_base64, offset_x, offset_y, reference_coords)
 
     async def dump_all_text(self, screenshot_base64: str):
         """Full OCR dump of a screenshot (``get_all_text``), for failure evidence.
@@ -384,18 +359,14 @@ class MCPTargetResolver:
         if not screenshot_base64:
             return None
         try:
-            async with Client(self.mcp_gui_url, timeout=120.0) as client:
-                result = await client.call_tool(
-                    "get_all_text",
-                    {"screenshot_base64": screenshot_base64, "offset_x": 0, "offset_y": 0, "format": "json"},
-                )
-            data = self._parse_mcp_result(result)
-        except (OSError, ConnectionError, TimeoutError, RuntimeError, json.JSONDecodeError, ValueError, KeyError) as e:
+            data = await self.mcp_client.call_tool(
+                "get_all_text",
+                {"screenshot_base64": screenshot_base64, "offset_x": 0, "offset_y": 0, "format": "json"},
+            )
+        except TargetResolutionError as e:
             log.warning(f"OCR dump failed: {e}")
             return None
-        if isinstance(data, dict) and "all_text" in data:
-            return data["all_text"]
-        return data
+        return data.get("all_text", data)
 
     async def find_element(
         self,
@@ -483,68 +454,21 @@ class MCPTargetResolver:
 
         return reference_coords, screenshot_base64, offset_x, offset_y
 
-    async def _resolve_icon_target(self, client, target, screenshot_base64, offset_x, offset_y, reference_coords):
-        """Resolve a Windows icon-library term via extract-and-cache, then MCP find_icon.
+    async def _resolve_image_target(self, target, screenshot_base64, offset_x, offset_y, reference_coords):
+        """Find an image, or an icon-library term (e.g. `windows_explorer`), with the find_icon tool.
 
-        The term (e.g. `windows_explorer`) is resolved to a cached PNG that was
-        extracted from the target at runtime; that PNG then flows through the
-        same find_icon matcher used for `target.image`.
+        A term is first resolved to a cached PNG that was extracted from the target at runtime.
         """
-        from adare.backend.experiment.icon_library import IconLibraryError
-
-        log.debug(f"Using icon library for icon term: {target.icon}")
-        try:
-            icon_path = await self._get_icon_library().resolve(target.icon)
-        except IconLibraryError as exc:
-            log.error(f"Icon term '{target.icon}' could not be resolved: {exc}")
-            return None
-
-        icon_base64 = self._read_icon_file(icon_path)
-        if icon_base64 is None:
-            return None
-
-        result = await client.call_tool(
-            "find_icon",
-            {
-                "icon_base64": icon_base64,
-                "screenshot_base64": screenshot_base64,
-                "offset_x": offset_x,
-                "offset_y": offset_y,
-                "threshold": self.confidence_floor,
-            },
-        )
-
-        locations_data = self._parse_mcp_result(result)
-        if locations_data is None:
-            return None
-
-        locations = locations_data.get("locations", [])
-        similarities = locations_data.get("similarities", [])
-
-        if not locations:
-            log.warning(f"Icon '{target.icon}' not found via MCP")
-            return None
-
-        matches = self._build_image_matches(locations, similarities, locations_data.get("sizes"), icon_base64, target)
-
-        if target.strategy is None:
-            target.strategy = BestConfidenceStrategy()
-            log.info("No strategy specified for icon target, using default BestConfidenceStrategy")
-
-        target_desc = f"icon '{target.icon}'"
-        return self._apply_strategy_and_select(matches, target, reference_coords, target_desc, image_candidates=True)
-
-    async def _resolve_image_target(self, client, target, screenshot_base64, offset_x, offset_y, reference_coords):
-        """Resolve an image-based target using MCP find_icon."""
-        log.debug(f"Using MCP find_icon for image: {target.image}")
-        image_path = self.images_dir / target.image
-        log.debug(f"Looking for image at: {image_path}")
-
+        if target.icon:
+            target_desc = f"icon '{target.icon}'"
+            image_path = await self._resolve_icon_path(target.icon)
+        else:
+            target_desc = f"image '{target.image}'"
+            image_path = self.images_dir / target.image
+        log.debug(f"Searching {target_desc} with {image_path}")
         icon_base64 = self._read_icon_file(image_path)
-        if icon_base64 is None:
-            return None
 
-        result = await client.call_tool(
+        data = await self.mcp_client.call_tool(
             "find_icon",
             {
                 "icon_base64": icon_base64,
@@ -554,27 +478,30 @@ class MCPTargetResolver:
                 "threshold": self.confidence_floor,
             },
         )
-
-        locations_data = self._parse_mcp_result(result)
-        if locations_data is None:
-            return None
-
-        locations = locations_data.get("locations", [])
-        similarities = locations_data.get("similarities", [])
-
+        locations = data.get("locations", [])
         if not locations:
-            log.warning(f"Image '{target.image}' not found via MCP")
+            log.warning(f"No match for {target_desc}")
             return None
 
-        matches = self._build_image_matches(locations, similarities, locations_data.get("sizes"), icon_base64, target)
+        matches = self._build_image_matches(
+            locations, data.get("similarities", []), data.get("sizes"), icon_base64, target
+        )
 
         # Set default strategy if none provided
         if target.strategy is None:
             target.strategy = BestConfidenceStrategy()
-            log.info("No strategy specified for image target, using default BestConfidenceStrategy")
+            log.info(f"No strategy specified for {target_desc}, using default BestConfidenceStrategy")
 
-        target_desc = f"image '{target.image}'"
         return self._apply_strategy_and_select(matches, target, reference_coords, target_desc, image_candidates=True)
+
+    async def _resolve_icon_path(self, term: str) -> Path:
+        """Path of the cached PNG of an icon-library term (extracted from the target on first use)."""
+        from adare.backend.experiment.icon_library import IconLibraryError
+
+        try:
+            return await self._get_icon_library().resolve(term)
+        except IconLibraryError as exc:
+            raise TargetResolutionError(f"Icon term '{term}' could not be resolved: {exc}") from exc
 
     @staticmethod
     def _template_native_size(icon_base64: str) -> tuple[int, int] | None:
@@ -622,8 +549,8 @@ class MCPTargetResolver:
             matches.append(match)
         return matches
 
-    def _read_icon_file(self, image_path: Path) -> str | None:
-        """Read and base64-encode an icon file. Returns None on non-fatal read errors."""
+    def _read_icon_file(self, image_path: Path) -> str:
+        """Read and base64-encode an icon file."""
         try:
             with open(image_path, "rb") as f:
                 icon_bytes = f.read()
@@ -634,10 +561,9 @@ class MCPTargetResolver:
             log.error(f"Icon file not found: {image_path}")
             raise
         except OSError as e:
-            log.error(f"Failed to read icon file: {e}")
-            return None
+            raise TargetResolutionError(f"Failed to read icon file {image_path}: {e}") from e
 
-    async def _resolve_text_target(self, client, target, screenshot_base64, offset_x, offset_y, reference_coords):
+    async def _resolve_text_target(self, target, screenshot_base64, offset_x, offset_y, reference_coords):
         """Resolve a text-based target using MCP find_text."""
         log.debug(f"Using MCP find_text for text: {target.text}")
 
@@ -646,12 +572,7 @@ class MCPTargetResolver:
 
         log.debug(f"Text matching mode: {text_match.mode}")
 
-        result = await client.call_tool("find_text", mcp_params)
-
-        locations_data = self._parse_mcp_result(result)
-        if locations_data is None:
-            return None
-
+        locations_data = await self.mcp_client.call_tool("find_text", mcp_params)
         locations = locations_data.get("locations", [])
         confidences = locations_data.get("confidences", [])
 
@@ -713,16 +634,6 @@ class MCPTargetResolver:
 
             matches.append(match)
         return matches
-
-    @staticmethod
-    def _parse_mcp_result(result):
-        """Parse the MCP tool result into a locations data dict."""
-        if result.data is not None:
-            return result.data
-        if result.content and len(result.content) > 0:
-            return json.loads(result.content[0].text)
-        log.error("No data found in MCP result")
-        return None
 
     def _apply_strategy_and_select(self, matches, target, reference_coords, target_desc, image_candidates=False):
         """Log matches, apply strategy, and return the selected match or None.
@@ -891,6 +802,9 @@ class MCPConditionChecker:
 
         Returns:
             True if all conditions are met, False otherwise
+
+        Raises:
+            TargetResolutionError: If the screenshot could not be searched
         """
         from adare.types.playbook import ExistsCondition, NotExistsCondition
 

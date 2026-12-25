@@ -2,8 +2,13 @@
 
 import asyncio
 import base64
+import hashlib
 import logging
-from typing import Any
+import os
+from collections.abc import Callable
+from contextlib import nullcontext
+from contextvars import copy_context
+from typing import Any, NamedTuple
 
 import click
 import cv2
@@ -14,6 +19,7 @@ from .exceptions import FeatureMatchingError, ImageDecodingError, OCRProcessingE
 from .feature_matching import CannyEdgeMatcher, MultiScaleTemplateMatcher, ORBMatcher, SIFTMatcher, TemplateMatcher
 from .image_processing import (
     DetectionMatch,
+    FeatureMatchingResult,
     IconComplexityAnalyzer,
     ImageDecoder,
     non_maximum_suppression,
@@ -21,6 +27,8 @@ from .image_processing import (
 )
 from .ocr_engines import configure_engine, get_engine, package_version
 from .ocr_processing import _OCR_EXECUTOR, TextDetector
+from .result_cache import ResultCache
+from .scale_search import cpu_slots, map_in_order
 
 log = logging.getLogger(__name__)
 
@@ -163,7 +171,7 @@ def _aggregate_matches(
         primary = matches_at_loc[0]
 
         # Contributing methods = all unique methods at this location
-        contributing = list(set(m.method for m in matches_at_loc))
+        contributing = sorted({m.method for m in matches_at_loc})
 
         final_locations.append(loc)
         final_similarities.append(primary.weighted_similarity)
@@ -265,14 +273,7 @@ async def find_icon(
     All applicable methods run and results are aggregated using weighted confidences.
     Global NMS removes cross-method duplicates.
     """
-    # The pipeline is seconds of CPU-bound OpenCV work; run it off the event loop
-    # so concurrent requests (and the MCP transport itself) are not stalled.
-    return await asyncio.to_thread(
-        _find_icon_sync,
-        icon_base64,
-        screenshot_base64,
-        offset_x,
-        offset_y,
+    params = (
         threshold,
         max_results,
         use_sift,
@@ -283,6 +284,90 @@ async def find_icon(
         orb_max_matches,
         orb_distance_threshold,
     )
+    images = [hashlib.sha256(image.encode()).hexdigest() for image in (icon_base64, screenshot_base64)]
+    # The pipeline is seconds of CPU-bound OpenCV work; the cache runs it off the event loop
+    # so concurrent requests (and the MCP transport itself) are not stalled.
+    result = await _icon_cache.get_or_compute(
+        f"{images}:{params}",
+        lambda: _find_icon_sync(icon_base64, screenshot_base64, 0, 0, *params),
+        keep=lambda found: 'error' not in found,
+    )
+    return _with_offset(result, offset_x, offset_y)
+
+
+# A wait_until or verify that polls an unchanged screen asks for the same search again and again
+_icon_cache = ResultCache('Icon', CVConstants.ICON_CACHE_SIZE)
+
+
+def _with_offset(result: dict[str, Any], offset_x: int, offset_y: int) -> dict[str, Any]:
+    """A copy of *result* with its locations moved by the offset."""
+    return {**result, 'locations': [(x + offset_x, y + offset_y) for x, y in result.get('locations', [])]}
+
+
+class Stage(NamedTuple):
+    """One detection method of the pipeline."""
+
+    name: str
+    find: Callable[[], FeatureMatchingResult]
+    searches_scales: bool = False  # its threads take their CPU slots themselves
+
+
+def _run_stages(stages: list[Stage], icon_size: tuple[int, int]) -> list[DetectionMatch]:
+    """All matches in the order of *stages*, on which the global NMS depends when similarities are equal.
+
+    The stages are independent and run at the same time, unless ``ADARE_CV_PARALLEL_STAGES=0``.
+    """
+    threads = 1 if os.environ.get('ADARE_CV_PARALLEL_STAGES') == '0' else len(stages)
+    # Each stage gets a copy of the context, through which it shares the decoded images
+    jobs = [(copy_context(), stage) for stage in stages]
+    results = map_in_order(lambda job: job[0].run(_run_stage, job[1], icon_size), jobs, threads)
+    return [match for matches in results for match in matches]
+
+
+def _run_stage(stage: Stage, icon_size: tuple[int, int]) -> list[DetectionMatch]:
+    """The weighted matches of one stage; a stage that fails finds nothing and does not stop the others."""
+    name = stage.name
+    log.info(f"{name} starting")
+    try:
+        with nullcontext() if stage.searches_scales else cpu_slots():
+            result = stage.find()
+    except (FeatureMatchingError, cv2.error, ValueError) as e:
+        log.warning(f"{name} failed: {e}")
+        return []
+    except Exception as e:
+        log.warning(f"{name} unexpected error: {e}", exc_info=True)
+        return []
+
+    log.info(f"{name} found {len(result.locations)} match(es)")
+    weight = _get_method_weight(result.method)
+    matches = []
+    for location, raw_similarity, scale, size in zip(
+        result.locations, result.similarities, result.scales, result.sizes, strict=True
+    ):
+        similarity = _normalize_similarity(raw_similarity, result.method)
+        matches.append(
+            DetectionMatch(
+                location=location,
+                similarity=similarity,
+                method=result.method,
+                scale=scale,
+                size=size if size != (0, 0) else _estimate_match_size(scale, icon_size),
+                weighted_similarity=similarity * weight,
+            )
+        )
+    return matches
+
+
+def _is_textured(screenshot_bytes: bytes, icon_bytes: bytes) -> bool:
+    """Stage 2: whether the icon has enough texture for ORB."""
+    try:
+        _, icon_img = ImageDecoder.decode_images(screenshot_bytes, icon_bytes)
+        textured = IconComplexityAnalyzer.should_use_orb(cv2.cvtColor(icon_img, cv2.COLOR_BGR2GRAY))
+    except (ImageDecodingError, cv2.error, ValueError) as e:
+        log.warning(f"Stage 2 complexity check failed: {e}, skipping ORB")
+        return False
+    log.info(f"Stage 2 - icon is {'textured' if textured else 'flat, skipping Stage 3 (ORB)'}")
+    return textured
 
 
 # Each stage decodes the same screenshot/icon bytes; shared_decodes() lets them reuse one decode.
@@ -304,10 +389,7 @@ def _find_icon_sync(
 ) -> dict[str, Any]:
     """Synchronous body of :func:`find_icon` (runs in a worker thread)."""
     try:
-        log.info(
-            f"Starting aggregated detection pipeline (SIFT: {use_sift}, ORB: {use_orb}, "
-            f"aggregation: {CVConstants.ENABLE_AGGREGATION})"
-        )
+        log.info(f"Starting aggregated detection pipeline (SIFT: {use_sift}, ORB: {use_orb})")
         screenshot_bytes = base64.b64decode(screenshot_base64)
         icon_bytes = base64.b64decode(icon_base64)
 
@@ -327,205 +409,57 @@ def _find_icon_sync(
         icon_h, icon_w = icon_img.shape[:2]
         icon_size = (icon_w, icon_h)
 
-        # Collect all matches from all methods
-        all_matches: list[DetectionMatch] = []
-
-        # ========== Stage 0: Canny Edge-Based Multi-Scale Template Matching ==========
-        try:
-            log.info("Stage 0 - Canny edge-based multi-scale template matching")
-            result = CannyEdgeMatcher.find_icon_locations(
-                screenshot_bytes,
-                icon_bytes,
-                threshold=CVConstants.CANNY_EDGE_THRESHOLD,
-                fallback_threshold=CVConstants.CANNY_EDGE_FALLBACK_THRESHOLD,
-            )
-
-            if result.success:
-                log.info(f"Stage 0 (Canny edge) found {len(result.locations)} match(es), adding to pool")
-                method_weight = _get_method_weight(result.method)
-
-                for i, (loc, sim, scale, size) in enumerate(
-                    zip(result.locations, result.similarities, result.scales, result.sizes)
-                ):
-                    normalized_sim = _normalize_similarity(sim, result.method)
-                    all_matches.append(
-                        DetectionMatch(
-                            location=loc,
-                            similarity=normalized_sim,
-                            method=result.method,
-                            scale=scale,
-                            size=size,
-                            weighted_similarity=normalized_sim * method_weight,
-                        )
-                    )
-            else:
-                log.info("Stage 0 (Canny edge) found no matches")
-
-        except FeatureMatchingError as e:
-            log.warning(f"Stage 0 (Canny edge) failed: {str(e)}")
-        except Exception as e:
-            log.warning(f"Stage 0 (Canny edge) unexpected error: {str(e)}")
-
-        # ========== Stage 1: Multi-Scale Template Matching (Precision Gate) ==========
-        try:
-            log.info("Stage 1 - Multi-scale template matching (precision gate)")
-            result = MultiScaleTemplateMatcher.find_icon_locations(screenshot_bytes, icon_bytes, icon_mask=icon_mask)
-
-            if result.success:
-                log.info(f"Stage 1 (multi-scale template) found {len(result.locations)} match(es), adding to pool")
-                method_weight = _get_method_weight(result.method)
-
-                for i, (loc, sim, scale, size) in enumerate(
-                    zip(result.locations, result.similarities, result.scales, result.sizes)
-                ):
-                    normalized_sim = _normalize_similarity(sim, result.method)
-                    all_matches.append(
-                        DetectionMatch(
-                            location=loc,
-                            similarity=normalized_sim,
-                            method=result.method,
-                            scale=scale,
-                            size=size,
-                            weighted_similarity=normalized_sim * method_weight,
-                        )
-                    )
-            else:
-                log.info("Stage 1 (multi-scale template) found no matches")
-
-        except (FeatureMatchingError, cv2.error, ValueError) as e:
-            log.warning(f"Stage 1 error: {e}")
-        except Exception as e:
-            log.warning(f"Stage 1 unexpected error: {e}", exc_info=True)
-
-        # ========== Stage 2: Laplacian Variance Gatekeeper ==========
-        should_use_orb_method = False
-        if use_orb:
-            try:
-                decoded = ImageDecoder.decode_images(screenshot_bytes, icon_bytes)
-                if decoded is not None:
-                    _, icon_img_gray_check = decoded
-                    icon_gray = cv2.cvtColor(icon_img_gray_check, cv2.COLOR_BGR2GRAY)
-                    should_use_orb_method = IconComplexityAnalyzer.should_use_orb(icon_gray)
-
-                    if should_use_orb_method:
-                        log.info("Stage 2 - Icon is textured, will run Stage 3 (ORB)")
-                    else:
-                        log.info("Stage 2 - Icon is flat, skipping Stage 3 (ORB)")
-            except (ImageDecodingError, cv2.error, ValueError) as e:
-                log.warning(f"Stage 2 complexity check failed: {e}, skipping ORB")
-                should_use_orb_method = False
-            except Exception as e:
-                log.warning(f"Stage 2 unexpected error: {e}, skipping ORB", exc_info=True)
-                should_use_orb_method = False
-
-        # ========== Stage 3: ORB Feature Matching (Textured Icons Only) ==========
-        if should_use_orb_method:
-            try:
-                log.info("Stage 3 - ORB feature matching (textured icon)")
-                result = ORBMatcher.find_icon_locations(
-                    screenshot_bytes, icon_bytes, orb_min_matches, orb_max_matches, orb_distance_threshold
+        stages = [
+            Stage(
+                "Stage 0 (Canny edge)",
+                lambda: CannyEdgeMatcher.find_icon_locations(
+                    screenshot_bytes,
+                    icon_bytes,
+                    threshold=CVConstants.CANNY_EDGE_THRESHOLD,
+                    fallback_threshold=CVConstants.CANNY_EDGE_FALLBACK_THRESHOLD,
+                ),
+                searches_scales=True,
+            ),
+            Stage(
+                "Stage 1 (multi-scale template)",
+                lambda: MultiScaleTemplateMatcher.find_icon_locations(
+                    screenshot_bytes, icon_bytes, icon_mask=icon_mask
+                ),
+                searches_scales=True,
+            ),
+        ]
+        if use_orb and _is_textured(screenshot_bytes, icon_bytes):
+            stages.append(
+                Stage(
+                    "Stage 3 (ORB)",
+                    lambda: ORBMatcher.find_icon_locations(
+                        screenshot_bytes, icon_bytes, orb_min_matches, orb_max_matches, orb_distance_threshold
+                    ),
                 )
-
-                if result.success:
-                    log.info(f"Stage 3 (ORB) found {len(result.locations)} match(es), adding to pool")
-                    method_weight = _get_method_weight(result.method)
-
-                    for i, (loc, sim, scale, size) in enumerate(
-                        zip(result.locations, result.similarities, result.scales, result.sizes)
-                    ):
-                        normalized_sim = _normalize_similarity(sim, result.method)
-                        all_matches.append(
-                            DetectionMatch(
-                                location=loc,
-                                similarity=normalized_sim,
-                                method=result.method,
-                                scale=scale,
-                                size=size if size != (0, 0) else _estimate_match_size(scale, icon_size),
-                                weighted_similarity=normalized_sim * method_weight,
-                            )
-                        )
-                else:
-                    log.info("Stage 3 (ORB) found no matches")
-
-            except (FeatureMatchingError, cv2.error, ValueError) as e:
-                log.warning(f"Stage 3 ORB failed: {e}")
-            except Exception as e:
-                log.warning(f"Stage 3 ORB unexpected error: {e}", exc_info=True)
-
-        # ========== Stage 4: SIFT Fallback ==========
+            )
         if use_sift:
-            try:
-                log.info("Stage 4 - SIFT fallback (gradient/complex icons)")
-                result = SIFTMatcher.find_icon_locations(screenshot_bytes, icon_bytes, sift_min_matches, sift_ratio)
-
-                if result.success:
-                    log.info(f"Stage 4 (SIFT) found {len(result.locations)} match(es), adding to pool")
-                    method_weight = _get_method_weight(result.method)
-
-                    for i, (loc, sim, scale, size) in enumerate(
-                        zip(result.locations, result.similarities, result.scales, result.sizes)
-                    ):
-                        normalized_sim = _normalize_similarity(sim, result.method)
-                        all_matches.append(
-                            DetectionMatch(
-                                location=loc,
-                                similarity=normalized_sim,
-                                method=result.method,
-                                scale=scale,
-                                size=size if size != (0, 0) else _estimate_match_size(scale, icon_size),
-                                weighted_similarity=normalized_sim * method_weight,
-                            )
-                        )
-                else:
-                    log.info("Stage 4 (SIFT) found no matches")
-
-            except (FeatureMatchingError, cv2.error, ValueError) as e:
-                log.warning(f"Stage 4 SIFT failed: {e}")
-            except Exception as e:
-                log.warning(f"Stage 4 SIFT unexpected error: {e}", exc_info=True)
-
-        # ========== Stage 5: Template Matching at 0.75 Threshold (Catch-All) ==========
-        try:
-            log.info("Stage 5 - Template matching at relaxed threshold (catch-all)")
-            result = TemplateMatcher.find_icon_locations(screenshot_bytes, icon_bytes, threshold, icon_mask=icon_mask)
-
-            if result.success:
-                log.info(f"Stage 5 (template) found {len(result.locations)} match(es), adding to pool")
-                method_weight = _get_method_weight(result.method)
-
-                for i, (loc, sim, scale, size) in enumerate(
-                    zip(result.locations, result.similarities, result.scales, result.sizes)
-                ):
-                    normalized_sim = _normalize_similarity(sim, result.method)
-                    all_matches.append(
-                        DetectionMatch(
-                            location=loc,
-                            similarity=normalized_sim,
-                            method=result.method,
-                            scale=scale,
-                            size=size,
-                            weighted_similarity=normalized_sim * method_weight,
-                        )
-                    )
-            else:
-                log.info("Stage 5 (template) found no matches")
-
-        except (FeatureMatchingError, cv2.error, ValueError) as e:
-            log.warning(f"Stage 5 template failed: {e}")
-        except Exception as e:
-            log.warning(f"Stage 5 template unexpected error: {e}", exc_info=True)
+            stages.append(
+                Stage(
+                    "Stage 4 (SIFT)",
+                    lambda: SIFTMatcher.find_icon_locations(screenshot_bytes, icon_bytes, sift_min_matches, sift_ratio),
+                )
+            )
+        stages.append(
+            Stage(
+                "Stage 5 (template)",
+                lambda: TemplateMatcher.find_icon_locations(
+                    screenshot_bytes, icon_bytes, threshold, icon_mask=icon_mask
+                ),
+            )
+        )
+        all_matches = _run_stages(stages, icon_size)
 
         # ========== Aggregate All Results ==========
         if all_matches:
-            log.info(f"Aggregating {len(all_matches)} matches from {len(set(m.method for m in all_matches))} methods")
             aggregated = _aggregate_matches(all_matches, max_results, icon_size)
 
-            # Apply offset to final locations
-            if offset_x != 0 or offset_y != 0:
-                aggregated['locations'] = [(x + offset_x, y + offset_y) for x, y in aggregated['locations']]
-
             log.info(f"Final result: {len(aggregated['locations'])} unique matches after aggregation")
-            return aggregated
+            return _with_offset(aggregated, offset_x, offset_y)
         log.info("No matches from any method")
         return {
             'locations': [],

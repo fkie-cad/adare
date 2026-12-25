@@ -16,12 +16,14 @@ import asyncio
 import base64
 import contextlib
 import logging
+import shlex
 import tarfile
 import tempfile
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from adare.hypervisor.exceptions import HypervisorException
+from adare.hypervisor.qemu.powershell import ps_quote
 
 log = logging.getLogger(__name__)
 
@@ -72,12 +74,14 @@ class QGAFileTransfer:
         self.is_windows = 'windows' in vm.guest_os.lower()
         self._tar_available: bool | None = None
 
-    async def _send_qga_with_retry(self, cmd: dict, operation_desc: str) -> dict:
+    async def _send_qga_with_retry(self, cmd: dict, operation_desc: str, attempts: int = QGA_MAX_RETRIES) -> dict:
         """Send a QGA command with retry and exponential backoff.
 
         Args:
             cmd: QGA command dictionary
             operation_desc: Human-readable description for log messages
+            attempts: 1 for commands that must not be repeated: after a timeout the guest may have
+                carried the command out already, and a second read or write would skip or repeat data
 
         Returns:
             Successful QGA response dictionary
@@ -88,7 +92,7 @@ class QGAFileTransfer:
         last_error = ""
         backoff = QGA_INITIAL_BACKOFF
 
-        for attempt in range(1, QGA_MAX_RETRIES + 1):
+        for attempt in range(1, attempts + 1):
             response = await self.vm._send_qga_command_via_libvirt(cmd, timeout=QGA_FILE_OP_TIMEOUT)
 
             if 'error' not in response:
@@ -102,9 +106,9 @@ class QGAFileTransfer:
             permanent_errors = ('not found', 'no such file', 'permission denied', 'invalid argument', 'access denied')
             is_permanent = any(pe in error_lower for pe in permanent_errors)
 
-            if attempt < QGA_MAX_RETRIES and not is_permanent:
+            if attempt < attempts and not is_permanent:
                 log.warning(
-                    f"QGA {operation_desc} failed (attempt {attempt}/{QGA_MAX_RETRIES}): "
+                    f"QGA {operation_desc} failed (attempt {attempt}/{attempts}): "
                     f"{last_error}, retrying in {backoff:.0f}s..."
                 )
                 await asyncio.sleep(backoff)
@@ -124,22 +128,26 @@ class QGAFileTransfer:
             raise HypervisorException(f"No handle returned for guest-file-open on '{path}'")
         return handle
 
-    async def _guest_file_write(self, handle: int, data: bytes) -> int:
-        """Write chunk to open guest file handle."""
+    async def _guest_file_write(self, handle: int, data: bytes) -> None:
+        """Write chunk to open guest file handle; raises unless all of it was written."""
         encoded = base64.b64encode(data).decode('ascii')
         cmd = {"execute": "guest-file-write", "arguments": {"handle": handle, "buf-b64": encoded}}
-        response = await self._send_qga_with_retry(cmd, f"file-write (handle={handle}, {len(data)} bytes)")
-        return response.get('return', {}).get('count', 0)
+        response = await self._send_qga_with_retry(cmd, f"file-write (handle={handle}, {len(data)} bytes)", attempts=1)
+        written = response.get('return', {}).get('count', 0)
+        if written != len(data):
+            raise HypervisorException(f"Guest wrote {written} of {len(data)} bytes (handle={handle})")
 
     async def _guest_file_read(self, handle: int, count: int) -> tuple[bytes, bool]:
         """Read chunk from open guest file handle."""
         cmd = {"execute": "guest-file-read", "arguments": {"handle": handle, "count": count}}
-        response = await self._send_qga_with_retry(cmd, f"file-read (handle={handle}, {count} bytes)")
+        response = await self._send_qga_with_retry(cmd, f"file-read (handle={handle}, {count} bytes)", attempts=1)
 
         result = response.get('return', {})
         encoded = result.get('buf-b64', '')
         eof = result.get('eof', False)
         data = base64.b64decode(encoded) if encoded else b''
+        if len(data) != result.get('count', len(data)) or not (data or eof):
+            raise HypervisorException(f"Incomplete guest-file-read reply ({len(data)} bytes, handle={handle})")
         return data, eof
 
     async def _guest_file_close(self, handle: int) -> None:
@@ -157,9 +165,10 @@ class QGAFileTransfer:
             guest_path: Directory path to create on guest
         """
         if self.is_windows:
-            cmd = f'New-Item -ItemType Directory -Path "{guest_path}" -Force | Out-Null'
+            cmd = f'New-Item -ItemType Directory -Path {ps_quote(guest_path)} -Force | Out-Null'
         else:
-            cmd = f"sudo mkdir -p '{guest_path}' && sudo chmod 755 '{guest_path}'"
+            quoted = shlex.quote(guest_path)
+            cmd = f"sudo mkdir -p {quoted} && sudo chmod 755 {quoted}"
 
         result = await self.vm.run_command(cmd, silent=True)
         if result.returncode != 0:
@@ -197,10 +206,13 @@ class QGAFileTransfer:
                         chunk = f.read(self.CHUNK_SIZE)
                         if not chunk:
                             break
-                        written = await self._guest_file_write(handle, chunk)
-                        bytes_written += written
+                        await self._guest_file_write(handle, chunk)
+                        bytes_written += len(chunk)
 
-                await self._guest_file_close(handle)
+                # The guest buffers writes: only a successful close says that all of it is on its disk
+                await self._send_qga_with_retry(
+                    {"execute": "guest-file-close", "arguments": {"handle": handle}}, "file-close", attempts=1
+                )
                 elapsed = time.monotonic() - t0
                 if elapsed > 0 and bytes_written > 0:
                     throughput_kb = (bytes_written / 1024) / elapsed
@@ -257,7 +269,8 @@ class QGAFileTransfer:
     async def download_file(self, guest_path: str, host_path: Path) -> None:
         """Download single file from guest to host.
 
-        Opens guest file for reading, reads in chunks, writes to host.
+        Opens guest file for reading, reads in chunks, writes to host. If a read fails, the whole
+        file is read again with a new handle; no truncated host file is left behind.
 
         Args:
             guest_path: Path on guest to read from
@@ -268,19 +281,24 @@ class QGAFileTransfer:
         """
         host_path.parent.mkdir(parents=True, exist_ok=True)
 
-        handle = await self._guest_file_open(guest_path, mode='rb')
-        try:
-            with open(host_path, 'wb') as f:
-                while True:
-                    data, eof = await self._guest_file_read(handle, self.CHUNK_SIZE)
-                    if data:
+        for attempt in range(1, QGA_MAX_RETRIES + 1):
+            handle = await self._guest_file_open(guest_path, mode='rb')
+            try:
+                with open(host_path, 'wb') as f:
+                    eof = False
+                    while not eof:
+                        data, eof = await self._guest_file_read(handle, self.CHUNK_SIZE)
                         f.write(data)
-                    if eof:
-                        break
-
-            log.debug(f"Downloaded {guest_path} -> {host_path} ({host_path.stat().st_size} bytes)")
-        finally:
-            await self._guest_file_close(handle)
+                log.debug(f"Downloaded {guest_path} -> {host_path} ({host_path.stat().st_size} bytes)")
+                return
+            except HypervisorException as e:
+                host_path.unlink(missing_ok=True)
+                if attempt == QGA_MAX_RETRIES:
+                    raise
+                log.warning(f"Download of {guest_path} failed on attempt {attempt}/{QGA_MAX_RETRIES}: {e}")
+            finally:
+                await self._guest_file_close(handle)
+            await asyncio.sleep(QGA_INITIAL_BACKOFF * QGA_BACKOFF_MULTIPLIER ** (attempt - 1))
 
     async def download_directory(self, guest_path: str, host_path: Path) -> None:
         """Download directory from guest to host.
@@ -296,11 +314,11 @@ class QGAFileTransfer:
         # List directory contents on guest
         if self.is_windows:
             cmd = (
-                f'Get-ChildItem -Path "{guest_path}" -Recurse -File '
+                f'Get-ChildItem -LiteralPath {ps_quote(guest_path)} -Recurse -File '
                 f'| ForEach-Object {{ $_.FullName.Substring({len(guest_path) + 1}) }}'
             )
         else:
-            cmd = f"find '{guest_path}' -type f -printf '%P\\n'"
+            cmd = f"find {shlex.quote(guest_path)} -type f -printf '%P\\n'"
 
         result = await self.vm.run_command(cmd, silent=True)
         if result.returncode != 0:
@@ -375,9 +393,13 @@ class QGAFileTransfer:
 
             # Extract on guest
             if self.is_windows:
-                extract_cmd = f'tar.exe -xzf "{guest_tar}" -C "{guest_base}"; Remove-Item "{guest_tar}"'
+                archive = ps_quote(guest_tar)
+                extract_cmd = (
+                    f'tar.exe -xzf {archive} -C {ps_quote(guest_base)}; $code = $LASTEXITCODE; '
+                    f'Remove-Item {archive}; exit $code'
+                )
             else:
-                extract_cmd = f"sudo tar xzf '{guest_tar}' -C '{guest_base}' && rm '{guest_tar}'"
+                extract_cmd = f"sudo tar xzf '{guest_tar}' -C {shlex.quote(guest_base)} && rm '{guest_tar}'"
 
             result = await self.vm.run_command(extract_cmd, silent=True)
             if result.returncode != 0:
@@ -399,9 +421,9 @@ class QGAFileTransfer:
             True if path exists
         """
         if self.is_windows:
-            cmd = f'if (Test-Path "{guest_path}") {{ echo "EXISTS" }} else {{ echo "MISSING" }}'
+            cmd = f'if (Test-Path -LiteralPath {ps_quote(guest_path)}) {{ echo "EXISTS" }} else {{ echo "MISSING" }}'
         else:
-            cmd = f"test -e '{guest_path}' && echo EXISTS || echo MISSING"
+            cmd = f"test -e {shlex.quote(guest_path)} && echo EXISTS || echo MISSING"
 
         result = await self.vm.run_command(cmd, silent=True)
         return 'EXISTS' in result.stdout

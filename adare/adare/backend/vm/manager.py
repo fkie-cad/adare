@@ -58,38 +58,6 @@ class VMFileManager:
         log.info(f"VM file validation successful: {file_path}")
         return {'file_size': file_size, 'file_hash': file_hash}
 
-    def validate_vm_file_format_only(self, file_path: Path, quiet: bool = False) -> dict:
-        """
-        Validate VM file format without calculating hash (optimization for when hash is already known).
-
-        Args:
-            file_path: Path to VM file
-            quiet: If True, suppress progress indicators
-
-        Returns:
-            Dictionary with file_size only
-
-        Raises:
-            VMValidationError: If validation fails
-        """
-        if not file_path.exists():
-            raise VMValidationError(log, f"VM file {file_path} does not exist")
-
-        if not file_path.suffix.lower() == '.ova':
-            raise VMValidationError(log, f"VM file {file_path} is not an OVA file")
-
-        # Validate OVA format with progress indication
-        if not validate_tarfile_with_progress(
-            file_path=file_path, description=f"Validating OVA format for {file_path.name}", quiet=quiet
-        ):
-            raise VMValidationError(log, f"VM file {file_path} is not a valid OVA file")
-
-        # Only calculate file size, skip hash calculation
-        file_size = file_path.stat().st_size
-
-        log.info(f"VM file format validation successful: {file_path}")
-        return {'file_size': file_size}
-
     def calculate_file_hash(
         self, file_path: Path, silent: bool = False, interrupt_event: threading.Event | None = None
     ) -> str:
@@ -183,33 +151,3 @@ class VMFileManager:
 
         except OSError as e:
             raise VMCopyError(log, f"Failed to copy VM file: {e}") from e
-
-    def ensure_vm_available(
-        self, vm_path: Path, name: str, scope: str, project_path: Path = None, silent: bool = False
-    ) -> tuple[Path, dict]:
-        """
-        Ensure VM file is available in proper storage location with validation.
-
-        This is a convenience method that combines validation and copying.
-
-        Args:
-            vm_path: Path to VM file
-            name: VM name
-            scope: 'global' or 'project'
-            project_path: Required if scope is 'project'
-            silent: If True, suppress progress indicators
-
-        Returns:
-            Tuple of (target_file_path, validation_data)
-
-        Raises:
-            VMValidationError: If validation fails
-            VMCopyError: If copying fails
-        """
-        # Validate VM file first
-        validation_data = self.validate_vm_file(vm_path, quiet=silent)
-
-        # Copy to appropriate storage location
-        target_path = self.copy_vm_file(vm_path, name, scope, project_path, quiet=silent)
-
-        return target_path, validation_data

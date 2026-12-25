@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import pytest
 
 from adare.backend.basics import registered_project_name
-from adare.database.api.dotnotation_parser import DotNotationParser
 from adare.database.utils import display_helpers
 
 pytestmark = pytest.mark.unit
@@ -93,9 +92,6 @@ class TestCurrentProjectName:
 
         monkeypatch.setattr(basics, 'registered_project_name', broken)
         assert display_helpers.get_current_project_name() is None
-
-    def test_dotnotation_parser_uses_the_registered_name(self, project_dir):
-        assert DotNotationParser()._get_current_project_name() == REGISTERED_NAME
 
     def test_show_filter_uses_the_registered_name(self, project_dir):
         from adare.cli.show import _parse_filter

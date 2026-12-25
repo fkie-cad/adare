@@ -96,24 +96,23 @@ def free_host_port() -> int:
 
 def start_flow_console(title: str, user_interrupt_event: threading.Event):
     """Start the VM test's live stage tree and the stage event machinery behind it."""
-    from adare.backend.events.coordinator import start_stage_coordinator
-    from adare.backend.experiment.diff_run import __create_and_start_flow_console, __start_event_listeners
+    from adare.backend.experiment.diff_run import __create_and_start_flow_console
+    from adare.backend.experiment.event_listeners import start_event_listeners
 
     flow_console = __create_and_start_flow_console(
         "vm_test", disable_printing=False, external_stop_event=user_interrupt_event
     )
     flow_console.start_experiment_timer(title)
-    start_stage_coordinator()
-    __start_event_listeners("vm_test")
+    start_event_listeners("vm_test", db=False)
     return flow_console
 
 
 def stop_flow_console(flow_console, compat: CompatRun) -> None:
     """Stop the live tree, then print the failure details below it, before the CLI's verdict."""
-    from adare.backend.events.coordinator import stop_stage_coordinator
+    from adare.backend.experiment.event_listeners import stop_event_listeners
 
     try:
-        stop_stage_coordinator()
+        stop_event_listeners("vm_test")
         flow_console.stop()
         compat.print_failures()
     except (OSError, RuntimeError) as e:

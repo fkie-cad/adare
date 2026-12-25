@@ -153,9 +153,10 @@ def line_matches(
         # Check if file is empty (edge case handling)
         if os.path.getsize(dst) == 0:
             return TestResult.failed(['JSONL file is empty (0 bytes)'])
-        matching_lines = []
-        non_matching_lines = []
-        malformed_lines = []
+        # Only what the messages show is kept: event logs can be larger than the guest's memory.
+        matching = non_matching = malformed = 0
+        first_matches: list[int] = []  # line numbers
+        samples: list[str] = []
         line_num = 0
 
         with open_text(dst, encoding) as f:
@@ -171,60 +172,61 @@ def line_matches(
                 try:
                     data = json.loads(line)
                 except json.JSONDecodeError as e:
-                    malformed_lines.append((line_num, line[:100]))
+                    malformed += 1
                     if not skip_malformed:
                         return TestResult.execution_error(
                             e, f'Malformed JSON on line {line_num} (content: {line[:200]})'
                         )
                     continue
 
-                failed_conditions = _unmet_conditions(ctx, data, conditions, regex_match)
+                enough_samples = len(samples) == 3
+                failed_conditions = _unmet_conditions(ctx, data, conditions, regex_match, first_only=enough_samples)
                 if not failed_conditions:
-                    matching_lines.append((line_num, data))
+                    matching += 1
+                    if len(first_matches) < 4:
+                        first_matches.append(line_num)
                 else:
-                    non_matching_lines.append((line_num, data, failed_conditions))
+                    non_matching += 1
+                    if not enough_samples:
+                        samples.append(f'  Line {line_num}: failed {failed_conditions}')
 
         # Log malformed lines if any
-        if malformed_lines:
-            log.warning(f"Skipped {len(malformed_lines)} malformed JSON lines in {dst}")
+        if malformed:
+            log.warning(f"Skipped {malformed} malformed JSON lines in {dst}")
 
         # Determine success based on wildcard_mode
         if wildcard_mode == "any":
-            if matching_lines:
+            if matching:
                 messages = [
-                    f'Found {len(matching_lines)} matching line(s) out of {line_num} total lines (mode: any)',
-                    f'First matching line: {matching_lines[0][0]}',
+                    f'Found {matching} matching line(s) out of {line_num} total lines (mode: any)',
+                    f'First matching line: {first_matches[0]}',
                 ]
-                if len(matching_lines) > 1:
-                    messages.append(f'Additional matches on lines: {[ln for ln, _ in matching_lines[1:4]]}')
+                if matching > 1:
+                    messages.append(f'Additional matches on lines: {first_matches[1:]}')
                 return TestResult.success(messages)
             messages = [
                 'No lines matched all conditions (mode: any)',
                 f'Analyzed {line_num} lines',
                 f'Conditions: {conditions}',
             ]
-            if non_matching_lines[:3]:
-                messages.append('Sample non-matching lines:')
-                for ln, _data, failed in non_matching_lines[:3]:
-                    messages.append(f'  Line {ln}: failed {failed}')
+            if samples:
+                messages += ['Sample non-matching lines:', *samples]
             return TestResult.failed(messages)
         # wildcard_mode == "all"
-        total_valid_lines = len(matching_lines) + len(non_matching_lines)
+        total_valid_lines = matching + non_matching
         if total_valid_lines == 0:
             return TestResult.failed(['No valid JSON lines found in file'])
 
-        if len(matching_lines) == total_valid_lines:
+        if matching == total_valid_lines:
             return TestResult.success(
                 [f'All {total_valid_lines} lines matched conditions (mode: all)', f'Conditions: {conditions}']
             )
         messages = [
-            f'Only {len(matching_lines)}/{total_valid_lines} lines matched (mode: all)',
+            f'Only {matching}/{total_valid_lines} lines matched (mode: all)',
             f'Conditions: {conditions}',
         ]
-        if non_matching_lines[:3]:
-            messages.append('Sample non-matching lines:')
-            for ln, _data, failed in non_matching_lines[:3]:
-                messages.append(f'  Line {ln}: failed {failed}')
+        if samples:
+            messages += ['Sample non-matching lines:', *samples]
         return TestResult.failed(messages)
 
     except FileNotFoundError:

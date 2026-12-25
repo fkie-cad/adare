@@ -15,7 +15,7 @@ from adare.database.api.stage import StageDbApi
 from adare.database.exceptions import EnvironmentMissingError
 
 # internal imports
-from adare.database.models.project_models import Experiment
+from adare.database.models.project_models import Experiment, ExperimentRun
 from adare.types.stages import Stage
 from adarelib.constants import StatusEnum
 
@@ -34,177 +34,9 @@ def get_experiment_by_project_and_name(
         return experiment.id
 
 
-def get_experiment_by_ulid(
-    project_path: Path, experiment_ulid: str, fields: list[str] = None
-) -> Experiment | dict | None:
-    """
-    Get experiment by ULID with intelligent relationship loading from project database.
-
-    Args:
-        project_path: Path to the project
-        experiment_ulid: Experiment ULID
-        fields: Optional list of fields to extract. If None, returns full object.
-                Available fields: 'id', 'name', 'description', 'sha256', 'sha256_playbook',
-                'sha256_metadata', 'ulid'
-                Relationship fields: 'environments', 'environment_names', 'runs_count', 'tags'
-
-    Returns:
-        Experiment: Full object if fields=None
-        dict: Experiment data if fields specified
-        None: If experiment not found
-    """
-    from sqlalchemy.orm import selectinload
-
-    # Define which fields require which relationships
-    RELATIONSHIP_REQUIREMENTS = {
-        'environments': 'environments',
-        'environment_names': 'environments',
-        'environment_count': 'environments',
-        'runs_count': 'runs',
-        'runs': 'runs',
-        'tags': 'tags',
-        'abstract_tests': 'abstract_tests',
-        'test_count': 'abstract_tests',
-    }
-
+def get_experiment_by_ulid(project_path: Path, experiment_ulid: str) -> Experiment | None:
     with ExperimentApi(project_path) as api:
-        if fields and any(field in RELATIONSHIP_REQUIREMENTS for field in fields):
-            # Build query with eager loading
-            needed_relationships = set()
-            for field in fields:
-                if field in RELATIONSHIP_REQUIREMENTS:
-                    needed_relationships.add(RELATIONSHIP_REQUIREMENTS[field])
-
-            # Start with base query
-            query = api._session.query(Experiment).filter_by(id=experiment_ulid)
-
-            # Apply eager loading selectively
-            if 'environments' in needed_relationships:
-                query = query.options(selectinload(Experiment.environments))
-            if 'runs' in needed_relationships:
-                query = query.options(selectinload(Experiment.runs))
-            if 'tags' in needed_relationships:
-                query = query.options(selectinload(Experiment.tags))
-            if 'abstract_tests' in needed_relationships:
-                query = query.options(selectinload(Experiment.abstract_tests))
-
-            experiment = query.first()
-        else:
-            # Simple query for backward compatibility
-            experiment = api.get_experiment_by_ulid(experiment_ulid)
-
-        if not experiment:
-            return None
-
-        # Return full object for backward compatibility
-        if fields is None:
-            return experiment
-
-        # Extract requested fields safely
-        result = {}
-        for field in fields:
-            try:
-                if field == 'id':
-                    result['id'] = experiment.id
-                elif field == 'name':
-                    result['name'] = experiment.name
-                elif field == 'description':
-                    result['description'] = experiment.description
-                elif field == 'sha256':
-                    result['sha256'] = experiment.sha256
-                elif field == 'sha256_playbook':
-                    result['sha256_playbook'] = experiment.sha256_playbook
-                elif field == 'sha256_metadata':
-                    result['sha256_metadata'] = experiment.sha256_metadata
-                elif field == 'ulid':
-                    result['ulid'] = experiment.id
-                elif field == 'project_id':
-                    result['project_id'] = experiment.project_id
-                # Foreign key relationship fields
-                elif field == 'environments':
-                    result['environments'] = (
-                        [env.name for env in experiment.environments if env]
-                        if hasattr(experiment, 'environments')
-                        else []
-                    )
-                elif field == 'environment_names':
-                    result['environment_names'] = (
-                        [env.name for env in experiment.environments if env]
-                        if hasattr(experiment, 'environments')
-                        else []
-                    )
-                elif field == 'environment_count':
-                    result['environment_count'] = (
-                        len(experiment.environments) if hasattr(experiment, 'environments') else 0
-                    )
-                elif field == 'runs_count':
-                    result['runs_count'] = len(experiment.runs) if hasattr(experiment, 'runs') else 0
-                elif field == 'runs':
-                    result['runs'] = [run.id for run in experiment.runs] if hasattr(experiment, 'runs') else []
-                elif field == 'tags':
-                    result['tags'] = [tag.name for tag in experiment.tags] if hasattr(experiment, 'tags') else []
-                elif field == 'abstract_tests':
-                    result['abstract_tests'] = (
-                        [test.name for test in experiment.abstract_tests]
-                        if hasattr(experiment, 'abstract_tests')
-                        else []
-                    )
-                elif field == 'test_count':
-                    result['test_count'] = (
-                        len(experiment.abstract_tests) if hasattr(experiment, 'abstract_tests') else 0
-                    )
-                else:
-                    log.warning(
-                        f'Unknown field requested: {field}. Available: id, name, description, sha256, sha256_playbook, sha256_metadata, ulid, project_id, environments, environment_names, runs_count, tags, test_count'
-                    )
-            except AttributeError as e:
-                log.warning(f"Could not access field '{field}': {e}")
-                result[field] = None
-
-        return result
-
-
-def get_experiment_data(project_path: Path, experiment_ulid: str) -> dict | None:
-    """Get full experiment data with relationships - convenience function for common case."""
-    return get_experiment_by_ulid(
-        project_path,
-        experiment_ulid,
-        fields=[
-            'id',
-            'name',
-            'description',
-            'sha256',
-            'sha256_playbook',
-            'sha256_metadata',
-            'ulid',
-            'environment_names',
-            'runs_count',
-            'test_count',
-        ],
-    )
-
-
-def get_experiment_summary(project_path: Path, experiment_ulid: str) -> dict | None:
-    """Get basic experiment info with key relationships - lighter version."""
-    return get_experiment_by_ulid(
-        project_path, experiment_ulid, fields=['id', 'name', 'description', 'ulid', 'environment_names']
-    )
-
-
-def get_experiment_with_relationships(project_path: Path, experiment_ulid: str) -> dict | None:
-    """Get experiment with all relationships loaded."""
-    return get_experiment_by_ulid(
-        project_path,
-        experiment_ulid,
-        fields=['id', 'name', 'description', 'environments', 'runs_count', 'tags', 'test_count'],
-    )
-
-
-def get_experiment_stats(project_path: Path, experiment_ulid: str) -> dict | None:
-    """Get experiment statistics - counts only."""
-    return get_experiment_by_ulid(
-        project_path, experiment_ulid, fields=['id', 'name', 'environment_count', 'runs_count', 'test_count']
-    )
+        return api.get_experiment_by_ulid(experiment_ulid) or None
 
 
 def get_experiment_hashes(project_path: Path, environment_name: str, experiment_name: str) -> dict:
@@ -579,14 +411,23 @@ def get_experiment_environment_name(project_path: Path, experiment_name: str) ->
         return names[0]
 
 
-def _find_project_path_by_run_ulid(experiment_run_ulid: str) -> Path | None:
+# Run ULID -> project path. A run never changes its project, and the event writer
+# looks its run up again for every stage, action and test event.
+_project_path_by_run: dict[str, Path] = {}
+
+
+def find_project_path_by_run_ulid(experiment_run_ulid: str) -> Path | None:
     """
     Find project path by looking up experiment run ULID across all project databases.
     This is a fallback method when project_path is not readily available.
+
+    Hits are remembered for the process; a run that is not found is searched again.
     """
     from adare.backend.project.database import get_all_projects
-    from adare.database.api.experiment import ExperimentApi
-    from adare.database.models.project_models import ExperimentRun
+
+    known_path = _project_path_by_run.get(experiment_run_ulid)
+    if known_path is not None and known_path.is_dir():
+        return known_path
 
     projects = get_all_projects()
     log.debug(f"Searching for experiment run {experiment_run_ulid} across {len(projects)} projects")
@@ -602,8 +443,9 @@ def _find_project_path_by_run_ulid(experiment_run_ulid: str) -> Path | None:
                 run = api._session.query(ExperimentRun).filter_by(id=experiment_run_ulid).first()
                 if run:
                     log.info(f"Found experiment run {experiment_run_ulid} in project {project_path}")
+                    _project_path_by_run[experiment_run_ulid] = project_path
                     return project_path
-        except (OSError, ValueError, RuntimeError) as e:
+        except (SQLAlchemyError, OSError, ValueError, RuntimeError) as e:
             # Continue searching if there's an error accessing this project database
             log.warning(f"Error accessing project {project_dict.get('path', 'unknown')}: {e}")
             continue
@@ -617,7 +459,7 @@ def update_stage_in_run(stage: Stage, experimentrun_ulid: str, stage_id: str, pr
     Update stage in run. If project_path is not provided, will attempt to find it.
     """
     if project_path is None:
-        project_path = _find_project_path_by_run_ulid(experimentrun_ulid)
+        project_path = find_project_path_by_run_ulid(experimentrun_ulid)
         if project_path is None:
             raise ValueError(f"Cannot find project for experiment run {experimentrun_ulid}")
 

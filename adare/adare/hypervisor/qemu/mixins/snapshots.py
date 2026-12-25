@@ -11,6 +11,7 @@ External snapshot approach:
 - Better reliability and persistence than internal snapshots
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 try:
     import libvirt
@@ -28,6 +29,7 @@ except ImportError:
 from adare.helperfunctions.backoff import backoff_delays
 from adare.hypervisor.base.mixins.snapshots import AbstractSnapshotMixin
 from adare.hypervisor.exceptions import HypervisorException
+from adare.hypervisor.qemu.powershell import ps_quote
 
 if TYPE_CHECKING:
     from adare.hypervisor.qemu.mixins.host import QEMUVMHost as _Host
@@ -36,6 +38,28 @@ else:
 
 
 log = logging.getLogger(__name__)
+
+
+def _libvirt_uri() -> str:
+    from adare.config import HYPERVISOR_CONFIGS
+
+    config: Any = HYPERVISOR_CONFIGS.get('qemu', {})
+    return str(config.get('libvirt_uri', 'qemu:///session'))
+
+
+def _virsh(*args: str) -> list[str]:
+    """A virsh command line on ADARE's libvirt: virsh's own default differs between root, users and hosts."""
+    return ['virsh', '-c', _libvirt_uri(), *args]
+
+
+def _snapshot_xml(name: str, memory_path: str, disk_path: str) -> str:
+    """``<domainsnapshot>`` with external memory and an external overlay for the disk ``vda``."""
+    root = ET.Element('domainsnapshot')
+    ET.SubElement(root, 'name').text = name
+    ET.SubElement(root, 'memory', snapshot='external', file=memory_path)
+    disk = ET.SubElement(ET.SubElement(root, 'disks'), 'disk', name='vda', snapshot='external')
+    ET.SubElement(disk, 'source', file=disk_path)
+    return ET.tostring(root, encoding='unicode')
 
 
 class SnapshotMixin(AbstractSnapshotMixin, _Host):
@@ -54,7 +78,7 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
         """
         try:
             result = subprocess.run(
-                ['virsh', 'domblklist', self.vm_name, '--details'],
+                _virsh('domblklist', self.vm_name, '--details'),
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -105,27 +129,6 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
         except OSError as e:
             raise HypervisorException(f"Failed to create snapshot directory {dir_path}: {e}") from e
 
-    def _cleanup_snapshot_dir_if_empty(self) -> bool:
-        """
-        Remove snapshot directory if it exists and is empty.
-
-        Returns:
-            True if directory was removed, False otherwise
-        """
-        try:
-            snapshot_dir = self._get_snapshot_storage_dir()
-            if snapshot_dir.exists() and snapshot_dir.is_dir():
-                # Check if directory is empty
-                if not any(snapshot_dir.iterdir()):
-                    snapshot_dir.rmdir()
-                    log.info(f"Removed empty snapshot directory: {snapshot_dir}")
-                    return True
-                log.debug(f"Snapshot directory not empty: {snapshot_dir}")
-            return False
-        except OSError as e:
-            log.warning(f"Failed to remove snapshot directory: {e}")
-            return False
-
     def _check_guest_agent(self) -> bool:
         """
         Check if QEMU guest agent is running in the VM.
@@ -135,7 +138,7 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
         """
         try:
             result = subprocess.run(
-                ['virsh', 'qemu-agent-command', self.vm_name, '{"execute":"guest-ping"}'],
+                _virsh('qemu-agent-command', self.vm_name, '{"execute":"guest-ping"}'),
                 capture_output=True,
                 text=True,
                 timeout=2,
@@ -374,10 +377,6 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
         import base64
         import uuid
 
-        # Parameters
-        user = self.username
-        pw = self.password
-
         # Use UUID to ensure uniqueness for rapid consecutive calls (looping through shares)
         unique_id = str(uuid.uuid4())[:8]
         task_name = f"adare_snap_{unique_id}"
@@ -388,10 +387,10 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
         # Note: We need to escape internal quotes carefully
         ps_command = (
             f"& {{ "
-            f"$u = '{user}'; $p = '{pw}'; $t = '{task_name}'; "
+            f"$u = {ps_quote(self.username)}; $p = {ps_quote(self.password)}; $t = '{task_name}'; "
             f"$script = '{script_path}'; "
             f"$st = (Get-Date).AddMinutes(2).ToString('HH:mm'); "
-            f"'{command}' | Out-File -FilePath $script -Encoding ascii; "
+            f"{ps_quote(command)} | Out-File -FilePath $script -Encoding ascii; "
             f"$c = \"powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $script\"; "
             f"schtasks /Create /TN $t /TR \"$c\" /SC ONCE /ST $st /RU $u /RP $p /RL {rl} /F; "
             f"schtasks /Run /TN $t; "
@@ -443,7 +442,7 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
 
     def _virsh_agent_return(self, qga_cmd: dict) -> dict:
         """Send *qga_cmd* via ``virsh qemu-agent-command``; its ``return`` object, or {} if none."""
-        cmd = ['virsh', 'qemu-agent-command', self.vm_name, json.dumps(qga_cmd)]
+        cmd = _virsh('qemu-agent-command', self.vm_name, json.dumps(qga_cmd))
         result = subprocess.run(cmd, check=False, capture_output=True, text=True, errors='replace')
         try:
             ret = json.loads(result.stdout).get('return') if result.returncode == 0 else None
@@ -546,16 +545,7 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
 
             # 3. Prepare Snapshot XML
             # Use vda as the default disk target, matching previous assumption
-            snapshot_xml = f"""<domainsnapshot>
-  <name>{snapshot_name}</name>
-  <memory snapshot='external' file='{memory_path}'/>
-  <disks>
-    <disk name='vda' snapshot='external'>
-      <source file='{disk_path}'/>
-    </disk>
-  </disks>
-</domainsnapshot>"""
-
+            snapshot_xml = _snapshot_xml(snapshot_name, memory_path, disk_path)
             log.debug(f"Generated snapshot XML:\n{snapshot_xml}")
 
             # 4. Suspend VM to ensure disk consistency
@@ -581,15 +571,8 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
                     tmp_xml.write(snapshot_xml)
                     tmp_xml.flush()
 
-                    cmd = [
-                        'virsh',
-                        'snapshot-create',
-                        self.vm_name,
-                        tmp_xml.name,
-                        '--live',
-                        '--atomic',
-                        '--no-metadata',  # Important: We manage snapshot files ourselves
-                    ]
+                    # --no-metadata is important: we manage the snapshot files ourselves
+                    cmd = _virsh('snapshot-create', self.vm_name, tmp_xml.name, '--live', '--atomic', '--no-metadata')
 
                     # Quiesce logic:
                     # If we suspended, we don't need --quiesce (agent command).
@@ -612,7 +595,12 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
                         log.info("Resuming VM after snapshot...")
                         domain.resume()
                     except libvirt.libvirtError as e:
-                        log.error(f"Failed to resume VM: {e}")
+                        # The files exist, but nobody can go on with a VM that stays paused
+                        log.error(f"Failed to resume VM, it stays paused: {e}")
+                        snapshot_success = False
+
+            if not snapshot_success:
+                return False
 
             # 7. Re-attach VirtioFS devices
             if virtiofs_payloads:
@@ -630,29 +618,22 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
             log.error(f"Stderr: {stderr_out}")
             snapshot_success = False
 
-            # Attempt recovery of detached devices
-            if virtiofs_payloads and self.get_state() == "running":
-                try:
-                    self._attach_virtiofs_shares(virtiofs_payloads)
-                    self._refresh_guest_mounts()
-                except Exception:
-                    # Intentional: best-effort recovery must not mask the original error
-                    pass
+            self._reattach_after_failure(virtiofs_payloads)
 
         except (HypervisorException, libvirt.libvirtError, OSError) as e:
             log.error(f"Error creating external snapshot: {e}")
             snapshot_success = False
 
-            # Attempt recovery
-            if virtiofs_payloads and self.get_state() == "running":
-                try:
-                    self._attach_virtiofs_shares(virtiofs_payloads)
-                    self._refresh_guest_mounts()
-                except Exception:
-                    # Intentional: best-effort recovery must not mask the original error
-                    pass
+            self._reattach_after_failure(virtiofs_payloads)
 
         return snapshot_success
+
+    def _reattach_after_failure(self, payloads: list) -> None:
+        """Give the guest its shares back after a failed snapshot; best effort, the failure is reported already."""
+        if payloads and self.get_state() == "running":
+            with contextlib.suppress(HypervisorException, libvirt.libvirtError, OSError, subprocess.SubprocessError):
+                self._attach_virtiofs_shares(payloads)
+                self._refresh_guest_mounts()
 
     def restore_external_snapshot(self, memory_path: str, disk_path: str) -> bool:
         """Restore VM from external snapshot files, then resync the stale guest clock."""
@@ -701,7 +682,7 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
             # Step 1: Stop VM forcefully
             log.debug("Stopping VM")
             destroy_result = subprocess.run(
-                ['virsh', 'destroy', self.vm_name], capture_output=True, text=True, check=False
+                _virsh('destroy', self.vm_name), capture_output=True, text=True, check=False
             )
 
             # It's okay if destroy fails (VM might already be stopped)
@@ -731,13 +712,16 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
 
                 log.debug(f"Found backing file: {backing_file} (fmt: {backing_fmt})")
 
-                # Delete current dirty overlay
-                os.remove(disk_path)
-                log.debug(f"Deleted dirty overlay: {disk_path}")
-
-                # Re-create fresh overlay
-                create_cmd = ['qemu-img', 'create', '-f', 'qcow2', '-b', backing_file, '-F', backing_fmt, disk_path]
-                subprocess.run(create_cmd, check=True, capture_output=True)
+                # Swap in a fresh overlay. The dirty one stays until the new one is complete: a checkpoint
+                # without its overlay could never be restored again. Same directory, so that a relative
+                # backing file name keeps its meaning.
+                fresh = f'{disk_path}.new'
+                create_cmd = ['qemu-img', 'create', '-f', 'qcow2', '-b', backing_file, '-F', backing_fmt, fresh]
+                try:
+                    subprocess.run(create_cmd, check=True, capture_output=True)
+                    os.replace(fresh, disk_path)
+                finally:
+                    Path(fresh).unlink(missing_ok=True)
                 log.info(f"Re-created fresh overlay: {disk_path}")
 
             except (subprocess.CalledProcessError, json.JSONDecodeError, OSError) as e:
@@ -747,7 +731,7 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
             # Step 2: Update disk path to snapshot overlay
             log.debug("Updating disk path to snapshot overlay")
             virt_xml_result = subprocess.run(
-                ['virt-xml', self.vm_name, '--edit', '--disk', f'path={disk_path}'],
+                ['virt-xml', '--connect', _libvirt_uri(), self.vm_name, '--edit', '--disk', f'path={disk_path}'],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -758,7 +742,7 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
                 return False
 
             # Step 2b: Get the updated XML with new disk path
-            dump_result = subprocess.run(['virsh', 'dumpxml', self.vm_name], check=True, capture_output=True, text=True)
+            dump_result = subprocess.run(_virsh('dumpxml', self.vm_name), check=True, capture_output=True, text=True)
             updated_xml = dump_result.stdout
 
             # Step 2c: Strip virtiofs devices from XML to match saved state
@@ -789,7 +773,7 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
                 tmp_xml.flush()
 
                 restore_result = subprocess.run(
-                    ['virsh', 'restore', memory_path, '--xml', tmp_xml.name],
+                    _virsh('restore', memory_path, '--xml', tmp_xml.name),
                     capture_output=True,
                     text=True,
                     check=False,
@@ -819,13 +803,8 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
                         self._libvirt_domain.resume()
 
                 except (HypervisorException, libvirt.libvirtError) as e:
-                    log.error(f"Failed to refresh/resume libvirt domain object: {e}")
-                    # Continue anyway, we might still have a working object or fail later
-
-                # Invalidate PATH cache after snapshot restore
-                self._path_discovery_attempted = False
-                self._cached_guest_path = None
-                log.debug("PATH cache invalidated after snapshot restore")
+                    log.error(f"Failed to refresh/resume the VM after the restore: {e}")
+                    return False
 
                 # Re-attach configured virtiofs shares
                 # When we snapshot, we hot-unplug these devices.
@@ -948,28 +927,6 @@ class SnapshotMixin(AbstractSnapshotMixin, _Host):
             log.info(f"Successfully deleted external snapshot files for '{snapshot_name}'")
 
         return success
-
-    def list_external_snapshots(self) -> list:
-        """
-        List all libvirt snapshots for the VM.
-
-        Returns:
-            List of snapshot names
-        """
-        try:
-            result = subprocess.run(
-                ['virsh', 'snapshot-list', self.vm_name, '--name'], capture_output=True, text=True, check=False
-            )
-
-            if result.returncode == 0:
-                # Parse snapshot names from output (one per line)
-                return [line.strip() for line in result.stdout.splitlines() if line.strip()]
-            log.warning(f"Failed to list snapshots: {result.stderr}")
-            return []
-
-        except (subprocess.CalledProcessError, FileNotFoundError) as e:
-            log.error(f"Error listing snapshots: {e}")
-            return []
 
     # Legacy methods kept for backward compatibility but deprecated
     def create_snapshot(self, *args, **kwargs):

@@ -537,26 +537,3 @@ async def exec_mcp_test_text(args):
         except Exception as e:
             print(f"❌ Unexpected error testing MCP server: {e}")
             log.error(f"Unexpected error testing MCP server: {e}", exc_info=True)
-
-
-async def exec_mcp_start_server(args):
-    """Start the MCP server and keep it running."""
-    host = getattr(args, 'host', 'localhost')
-    port = getattr(args, 'port', 13109)
-
-    server_manager = MCPServerManager(host, port)
-
-    if await server_manager.start_server():
-        print(f"🎯 MCP server running at {server_manager.server_url}")
-        print("Press Ctrl+C to stop the server...")
-
-        try:
-            # Keep the server running until interrupted
-            while True:
-                await asyncio.sleep(1)
-        except KeyboardInterrupt:
-            print("\n⚠️  Received interrupt signal")
-        finally:
-            server_manager.stop_server()
-    else:
-        print("❌ Failed to start MCP server")

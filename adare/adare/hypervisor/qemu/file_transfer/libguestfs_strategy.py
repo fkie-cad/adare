@@ -63,6 +63,12 @@ def _normalize_tar_member(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
     return member
 
 
+def _guestfish_quote(argument: object) -> str:
+    """One word of a guestfish script (double quotes with C-style escapes)."""
+    escaped = str(argument).replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 class LibguestfsStrategy(FileTransferStrategy):
     """File transfer via guestfish CLI on stopped VM disks.
 
@@ -606,9 +612,10 @@ class LibguestfsStrategy(FileTransferStrategy):
             prefix = '-'  # optional marker to continue on error
 
             if file_type == 'file':
-                script_lines.append(f"{prefix}download {guest_path} {host_path}")
+                script_lines.append(f"{prefix}download {_guestfish_quote(guest_path)} {_guestfish_quote(host_path)}")
             elif file_type == 'directory':
-                script_lines.append(f"{prefix}copy-out {guest_path} {host_path.parent}")
+                target = _guestfish_quote(host_path.parent)
+                script_lines.append(f"{prefix}copy-out {_guestfish_quote(guest_path)} {target}")
 
         if len(script_lines) <= 2:  # Only run and mount
             return ""

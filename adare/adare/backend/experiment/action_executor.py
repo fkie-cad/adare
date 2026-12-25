@@ -168,14 +168,15 @@ class ActionExecutor:
             screenshots_dir=screenshots_dir,
         )
 
-        # CRITICAL: Pass the SAME execution_context reference to both executors
+        # CRITICAL: Pass the SAME execution_context object to both executors, also when none was given.
         # This ensures captured variables from commands are visible to stop/continue conditions
+        # and that a loop's variables are visible to every executor
         self.simple_actions = SimpleActionsExecutor(
             websocket_client=self.client,
             target_resolution_executor=self.target_resolution,
             experiment_run_id=experiment_run_id,
             playbook=playbook,
-            execution_context=execution_context,  # Pass reference, not self.execution_context
+            execution_context=self.execution_context,
             vm=self.vm,
             experiment_run_directory=experiment_run_directory,
         )
@@ -188,7 +189,7 @@ class ActionExecutor:
             target_resolution_executor=self.target_resolution,
             condition_checker=self.condition_checker,
             experiment_run_id=experiment_run_id,
-            execution_context=execution_context,  # Pass reference, not self.execution_context
+            execution_context=self.execution_context,
             flow_console=flow_console,
         )
 

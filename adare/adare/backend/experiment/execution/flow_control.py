@@ -7,11 +7,13 @@ loops, waits, and interactive pauses.
 
 import asyncio
 import functools
+import itertools
 import logging
 import time
 from typing import Any
 
 from adare.backend.events.emitters import emit_action
+from adare.backend.experiment.target_resolver import TargetResolutionError
 from adare.helperfunctions.image import calculate_pixel_change
 from adare.types.playbook import (
     BlockAction,
@@ -28,6 +30,15 @@ from .base import ActionResult
 log = logging.getLogger(__name__)
 
 MIN_PIXEL_POLL_INTERVAL = 0.5
+
+# Makes the event ids of sub-actions unique: a nested container and its first child start
+# within one millisecond and have the same indexes.
+_sub_action_numbers = itertools.count()
+
+
+def _signals(result: ActionResult, flag: str) -> bool:
+    """Whether a ``stop`` or ``continue`` action asks the container around it to end early."""
+    return bool(result.success and result.data and result.data.get(flag))
 
 
 class FlowControlExecutor:
@@ -96,7 +107,7 @@ class FlowControlExecutor:
         results = []
         for i, block_action in enumerate(action.actions):
             # Create sub-action ID
-            sub_action_id = f"block_sub_{i}_{int(time.time() * 1000)}"
+            sub_action_id = f"block_sub_{i}_{int(time.time() * 1000)}_{next(_sub_action_numbers)}"
 
             # Emit sub-action start event
             if self.experiment_run_id and event_emitter:
@@ -131,8 +142,17 @@ class FlowControlExecutor:
 
             results.append(result)
 
+            if _signals(result, 'should_stop'):
+                # Passed on: every enclosing loop or block and the controller end the same way
+                log.info("Stop triggered - leaving block")
+                return ActionResult(
+                    success=True,
+                    message=f"Block stopped: {result.message}",
+                    data={'actions_executed': len(results), 'should_stop': True},
+                )
+
             # Check for continue signal (skip remaining actions in block)
-            if result.success and result.data and result.data.get('should_continue', False):
+            if _signals(result, 'should_continue'):
                 log.info("Continue triggered - skipping remaining actions in block")
                 break  # Break out of block action loop
 
@@ -148,11 +168,10 @@ class FlowControlExecutor:
             # Apply custom delay between actions if specified
             # Note: This is loop-internal delay (between block actions).
             # It does NOT duplicate the global idle delay which happens separately after the block finishes.
-            if action.delay is not None and action.delay > 0:
-                # Don't delay after the last action
-                if i < len(action.actions) - 1:
-                    log.debug(f"Block action delay: sleeping for {action.delay}s")
-                    await asyncio.sleep(action.delay)
+            # Don't delay after the last action
+            if action.delay is not None and action.delay > 0 and i < len(action.actions) - 1:
+                log.debug(f"Block action delay: sleeping for {action.delay}s")
+                await asyncio.sleep(action.delay)
 
         # Include screenshot path in final result data
         data = {'actions_executed': len(results)}
@@ -217,39 +236,31 @@ class FlowControlExecutor:
             # Determine item variable name
             item_var_name = action.item_var if action.item_var else 'item'
 
+            # One shared context for the whole loop: what the body sets is there afterwards, with its
+            # last value. Only the loop's own names are put back to what they were outside.
+            context = self.execution_context
+            own_names = ['index', 'total'] + ([item_var_name] if items is not None else [])
+            outer_values = {name: context[name] for name in own_names if name in context}
+
             # Execute loop iterations
             results = []
-            for i in range(iteration_count):
-                # Create loop-specific execution context with automatic variables
-                loop_context = self.execution_context.copy()
-                loop_context['index'] = i  # 0-based index
-                loop_context['total'] = iteration_count
+            try:
+                for i in range(iteration_count):
+                    context['index'] = i  # 0-based index
+                    context['total'] = iteration_count
+                    if items is not None:
+                        context[item_var_name] = items[i]
+                        log.debug(f"Loop iteration {i}/{iteration_count}: {item_var_name}={items[i]}")
+                    else:
+                        log.debug(f"Loop iteration {i}/{iteration_count}")
 
-                # Add item variable for list iteration
-                if items is not None:
-                    loop_context[item_var_name] = items[i]
-                    log.debug(f"Loop iteration {i}/{iteration_count}: {item_var_name}={items[i]}")
-                else:
-                    log.debug(f"Loop iteration {i}/{iteration_count}")
-
-                # Set execution context to loop context for entire iteration
-                # This ensures loop variables are scoped to the iteration and captured
-                # variables persist across actions within the same iteration
-                saved_flow_context = self.execution_context
-                saved_action_context = action_executor.execution_context
-                saved_simple_actions_context = action_executor.simple_actions.execution_context
-                self.execution_context = loop_context
-                action_executor.execution_context = loop_context
-                action_executor.simple_actions.execution_context = loop_context
-
-                try:
                     # Execute each action in the loop body
                     for j, loop_action in enumerate(action.actions):
                         # Create sub-action ID
-                        sub_action_id = f"loop_{i}_action_{j}_{int(time.time() * 1000)}"
+                        sub_action_id = f"loop_{i}_action_{j}_{int(time.time() * 1000)}_{next(_sub_action_numbers)}"
 
                         # Resolve variables in the loop action with loop context
-                        resolved_loop_action = variable_resolver.resolve_action_variables(loop_action, loop_context)
+                        resolved_loop_action = variable_resolver.resolve_action_variables(loop_action, context)
 
                         # Emit sub-action start event (use resolved action for display)
                         if self.experiment_run_id and event_emitter:
@@ -284,8 +295,22 @@ class FlowControlExecutor:
 
                         results.append(result)
 
+                        if _signals(result, 'should_stop'):
+                            log.info(f"Stop triggered - leaving loop in iteration {i}")
+                            return ActionResult(
+                                success=True,
+                                message=f"Loop stopped in iteration {i}, action {j}: {result.message}",
+                                data={
+                                    # Completed iterations: the one that stopped does not count
+                                    'iterations': i,
+                                    'total_iterations': iteration_count,
+                                    'actions_executed': len(results),
+                                    'should_stop': True,
+                                },
+                            )
+
                         # Check for continue signal (skip remaining actions in current iteration)
-                        if result.success and result.data and result.data.get('should_continue', False):
+                        if _signals(result, 'should_continue'):
                             log.info(f"Continue triggered - skipping remaining actions in iteration {i}")
                             break  # Break out of inner action loop, continue to next iteration
 
@@ -307,29 +332,10 @@ class FlowControlExecutor:
                                 },
                             )
 
-                finally:
-                    # Merge new variables from loop iteration back to parent contexts
-                    # This preserves variables created by save_timestamp, command capture, etc.
-                    # while ensuring loop control variables (index, total, item) don't leak
-                    loop_control_vars = {'index', 'total', action.item_var if action.item_var else 'item'}
-                    new_vars = {
-                        k: v
-                        for k, v in loop_context.items()
-                        if k not in loop_control_vars and k not in saved_flow_context
-                    }
-
-                    if new_vars:
-                        log.debug(
-                            f"Merging {len(new_vars)} new variables from loop iteration {i}: {list(new_vars.keys())}"
-                        )
-                        saved_flow_context.update(new_vars)
-                        saved_action_context.update(new_vars)
-                        saved_simple_actions_context.update(new_vars)
-
-                    # Restore contexts with merged variables
-                    self.execution_context = saved_flow_context
-                    action_executor.execution_context = saved_action_context
-                    action_executor.simple_actions.execution_context = saved_simple_actions_context
+            finally:
+                for name in own_names:
+                    context.pop(name, None)
+                context.update(outer_values)
 
             log.info(f"Loop completed successfully: {iteration_count} iterations, {len(results)} total actions")
             return ActionResult(
@@ -572,7 +578,8 @@ class FlowControlExecutor:
                 except Exception as e:
                     if isinstance(e, FileNotFoundError):
                         raise
-                    log.debug(f"Condition evaluation failed on check #{check_count}: {e}")
+                    log.warning(f"Condition evaluation failed on check #{check_count}: {e}")
+                    last_screenshot_base64 = None  # nothing was searched: never skip the next check as "no change"
 
                 # Check timeout AFTER each evaluation attempt
                 timeout_result = self._wait_until_timeout_result(action, start_time, check_count, last_screenshot_path)
@@ -668,9 +675,15 @@ class FlowControlExecutor:
 
             if condition.any is not None:
                 # OR logic: at least one condition must be true
+                failed_search = None
                 for sub_condition in condition.any:
-                    if await self._evaluate_wait_condition(sub_condition, screenshot_base64, screenshot_path):
-                        return True
+                    try:
+                        if await self._evaluate_wait_condition(sub_condition, screenshot_base64, screenshot_path):
+                            return True
+                    except TargetResolutionError as e:
+                        failed_search = e
+                if failed_search:
+                    raise failed_search
                 return False
 
             if condition.negate is not None:
@@ -681,7 +694,8 @@ class FlowControlExecutor:
             return False
 
         except Exception as e:
-            if isinstance(e, FileNotFoundError):
+            # A failed search is neither true nor false (`negate` would invert it): the caller polls again
+            if isinstance(e, (FileNotFoundError, TargetResolutionError)):
                 raise
             log.error(f"Error evaluating wait condition: {e}")
             return False

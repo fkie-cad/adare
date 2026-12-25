@@ -8,10 +8,11 @@ import asyncio
 import logging
 import time
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from adare.backend.devmode.vm_state_checker import is_vm_running
+from adare.backend.devmode.vm_state_checker import vm_running_state
 from adare.backend.environment import database as environment_database
 from adare.backend.environment.exceptions import EnvironmentDoesNotExistInDatabase
 from adare.core.dto.devmode import (
@@ -38,21 +39,27 @@ log = logging.getLogger(__name__)
 class SessionManagementMixin:
     """Mixin providing session lifecycle methods for DevModeService."""
 
-    def _session_vm_alive(self, db_session) -> bool:
+    _db_api: Any  # DevModeApi, set by DevModeService
+
+    def _session_vm_alive(self, db_session) -> bool | None:
         """Cross-process check: is this session's VM actually running?
 
         Resolves the environment's hypervisor from the DB row and asks it
         directly (libvirt lookupByName for QEMU), so the answer is correct from
         a fresh CLI process with no in-memory session handle. Returns False when
-        the environment/hypervisor cannot be resolved.
+        the environment no longer exists, and None when the database or the
+        hypervisor could not be asked.
         """
         try:
             environment_ulid = environment_database.resolve_environment_identifier(db_session.environment_name)
             hypervisor_type = environment_database.get_environment_hypervisor(environment_ulid)
-        except (EnvironmentDoesNotExistInDatabase, DatabaseError, OSError) as e:
+        except EnvironmentDoesNotExistInDatabase as e:
             log.warning(f"Could not resolve hypervisor for session {db_session.session_id}: {e}")
             return False
-        return is_vm_running(db_session.vm_name, hypervisor_type)
+        except (DatabaseError, OSError) as e:
+            log.warning(f"Could not resolve hypervisor for session {db_session.session_id}: {e}")
+            return None
+        return vm_running_state(db_session.vm_name, hypervisor_type)
 
     def start_session(self, request: DevSessionStartRequest) -> Result[DevSessionInfo]:
         """
@@ -349,8 +356,13 @@ class SessionManagementMixin:
             log.error(f"Unexpected error resuming most recent session: {e}", exc_info=True)
             return Result.fail("INTERNAL_ERROR", f"Unexpected error: {str(e)}", ["Check logs for details"])
 
-    async def _stop_session_async(self, request: DevSessionStopRequest):
-        """Async helper for stopping session - keeps everything in same event loop."""
+    async def _stop_session_async(self, request: DevSessionStopRequest) -> str | list[str] | None:
+        """Async helper for stopping session - keeps everything in same event loop.
+
+        Returns:
+            'removed', 'removed_from_db_only', 'stopped', None (was not running), or the
+            list of what could not be removed.
+        """
 
         # For removal: check if session is in memory first
         if request.remove_resources:
@@ -358,8 +370,7 @@ class SessionManagementMixin:
 
             if session:
                 # Session is running in memory - do graceful shutdown
-                await self._manager.stop_and_remove_session(request.session_id)
-                return 'removed'
+                return await self._manager.stop_and_remove_session(request.session_id) or 'removed'
             # Session not in memory - load minimal infrastructure for cleanup
             # This works regardless of whether the VM is running or stopped
             log.info(f"Loading session {request.session_id} infrastructure for cleanup")
@@ -369,10 +380,13 @@ class SessionManagementMixin:
                 # Loaded successfully - do full cleanup
                 # stop_and_remove() handles VM stop/destroy and file deletion
                 # regardless of the actual VM state (safe to call on stopped VM)
-                await session.stop_and_remove()
-                return 'removed'
+                return await session.stop_and_remove() or 'removed'
             # Could not load infrastructure - DB state might be corrupted
-            # or environment invalid. Fallback to DB-only cleanup.
+            # or environment invalid. Fallback to DB-only cleanup, unless that would
+            # drop the only pointer to a VM (the hypervisor may just be unreachable).
+            db_session = self._db_api.get_session(request.session_id)
+            if db_session and self._session_vm_alive(db_session) is not False:
+                return [f"VM '{db_session.vm_name}' could not be loaded and is (or may be) still running"]
             log.warning(
                 f"Could not load infrastructure for session {request.session_id}. Performing database-only cleanup."
             )
@@ -410,6 +424,13 @@ class SessionManagementMixin:
             # will automatically restore the session first before removal
             result = asyncio.run(self._stop_session_async(request))
 
+            if isinstance(result, list):
+                # Keep the row: it is the only pointer to the VM and disks that are left.
+                return Result.fail(
+                    "SESSION_REMOVE_FAILED",
+                    f"Dev session '{request.session_id}' was not completely removed: {'; '.join(result)}",
+                    [f"Fix the cause and retry: adare dev remove -s {request.session_id}", "Check logs for details"],
+                )
             if result == 'removed':
                 # Delete database entry (cascades to checkpoints)
                 self._db_api.delete_session(request.session_id)
@@ -421,7 +442,17 @@ class SessionManagementMixin:
                 # Mark as stopped in database (keep entry)
                 self._db_api.update_session_status(request.session_id, 'stopped')
             elif result is None:
-                # Already stopped, just update status
+                # Nothing to shut down: either the VM is gone, or the session could not be restored.
+                db_session = self._db_api.get_session(request.session_id)
+                if db_session and db_session.status == 'running' and self._session_vm_alive(db_session) is not False:
+                    return Result.fail(
+                        "SESSION_STOP_FAILED",
+                        f"Dev session '{request.session_id}' could not be restored and its VM may still be running",
+                        [
+                            "Check that the hypervisor (libvirt) is reachable and retry",
+                            f"Remove the session with its VM: adare dev remove -s {request.session_id}",
+                        ],
+                    )
                 self._db_api.update_session_status(request.session_id, 'stopped')
 
             return Result.ok(True)
@@ -514,7 +545,7 @@ class SessionManagementMixin:
             for db_session in db_sessions:
                 # Cross-process truth: is the VM actually running right now?
                 # (self._manager is per-process memory and is empty in a fresh CLI.)
-                vm_running = self._session_vm_alive(db_session)
+                vm_alive = self._session_vm_alive(db_session)
 
                 # In-memory state, when present in *this* process, gives the live
                 # action count; otherwise it's unknown from here.
@@ -524,7 +555,7 @@ class SessionManagementMixin:
                 # Self-heal: a row still marked 'running' whose VM is gone is
                 # stale — reconcile it to 'stopped' so it stays resumable.
                 status = db_session.status
-                if status == 'running' and not vm_running:
+                if status == 'running' and vm_alive is False:
                     self._db_api.update_session_status(db_session.session_id, 'stopped')
                     status = 'stopped'
                     log.info(
@@ -537,7 +568,7 @@ class SessionManagementMixin:
                         session_id=db_session.session_id,
                         experiment_name=db_session.experiment_name,
                         environment_name=db_session.environment_name,
-                        vm_running=vm_running,
+                        vm_running=vm_alive is True,
                         actions_executed=actions_executed,
                         created_at=db_session.created_at,
                         project_path=Path(db_session.project_path),
@@ -707,6 +738,7 @@ class SessionManagementMixin:
         check (not in-memory state, which is empty in a fresh CLI process):
         - VM alive  -> leave the row untouched (never orphan a live VM).
         - VM dead   -> reconcile to 'stopped' so the row stays resumable.
+        - unknown   -> leave the row untouched, counted as left running.
 
         Sessions with 'stopped' (or other) status are left alone.
 
@@ -728,8 +760,8 @@ class SessionManagementMixin:
                 if db_session.status != 'running':
                     continue
 
-                if self._session_vm_alive(db_session):
-                    # Live VM — never delete or disturb it.
+                if self._session_vm_alive(db_session) is not False:
+                    # Live VM, or one that may be live — never delete or disturb it.
                     left_running += 1
                     continue
 

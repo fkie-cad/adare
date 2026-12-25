@@ -108,32 +108,17 @@ class AgentAction:
 
 
 def _extract_json_object(reply: str) -> dict[str, Any]:
-    """Pull the first balanced ``{...}`` object out of a model reply."""
+    """Pull the first ``{...}`` object out of a model reply (prose or a code fence around it is fine)."""
     text = reply.strip()
-
-    # Strip a ```json ... ``` fence if present.
-    fence = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, re.DOTALL)
-    if fence:
-        text = fence.group(1)
-
-    # Find the first balanced brace span.
-    start = text.find('{')
+    fence = re.search(r'```(?:json)?\s*(?=\{)', text)
+    start = fence.end() if fence else text.find('{')
     if start == -1:
         raise VLMError(f'No JSON object in model reply: {reply!r}')
-    depth = 0
-    for idx in range(start, len(text)):
-        ch = text[idx]
-        if ch == '{':
-            depth += 1
-        elif ch == '}':
-            depth -= 1
-            if depth == 0:
-                blob = text[start : idx + 1]
-                try:
-                    return json.loads(blob)
-                except json.JSONDecodeError as exc:
-                    raise VLMError(f'Malformed JSON in model reply: {exc}: {blob!r}') from exc
-    raise VLMError(f'Unbalanced JSON braces in model reply: {reply!r}')
+    try:
+        obj, _end = json.JSONDecoder().raw_decode(text, start)
+    except json.JSONDecodeError as exc:
+        raise VLMError(f'Malformed JSON in model reply: {exc}: {text[start:]!r}') from exc
+    return obj
 
 
 def _scale_coord(value: int, extent: int, coord_space: str) -> int:
@@ -143,20 +128,19 @@ def _scale_coord(value: int, extent: int, coord_space: str) -> int:
     return max(0, min(extent - 1, int(value)))
 
 
-def _coerce_coord(value) -> int:
-    """Coerce a single coordinate (int/float/str) to int, or raise ValueError.
+def _coerce_int(value) -> int:
+    """Coerce a number a model gave (int/float/str) to int, or raise ValueError.
 
-    Booleans are rejected (``True`` must not silently become ``1``). Non-numeric
-    types raise so the caller can turn it into a *repairable* ``VLMError`` rather
+    Booleans are rejected (``True`` must not silently become ``1``). Any other value
+    raises too, so the caller can turn it into a *repairable* ``VLMError`` rather
     than letting an unhandled ``TypeError`` abort the whole run.
     """
-    if isinstance(value, bool):
-        raise ValueError(f'boolean is not a coordinate: {value!r}')
-    if isinstance(value, (int, float)):
-        return int(value)
-    if isinstance(value, str):
-        return int(float(value.strip()))
-    raise ValueError(f'non-numeric coordinate {type(value).__name__}: {value!r}')
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f'not a number: {value!r}')
+    try:
+        return int(float(value))
+    except OverflowError as exc:
+        raise ValueError(f'not a finite number: {value!r}') from exc
 
 
 def _normalize_point(x_raw, y_raw):
@@ -181,6 +165,19 @@ def _normalize_point(x_raw, y_raw):
     if isinstance(y_raw, (list, tuple)):
         y_raw = y_raw[0] if y_raw else None
     return x_raw, y_raw
+
+
+def parse_point(obj: dict[str, Any], what: str, width: int, height: int, coord_space: str) -> tuple[int, int]:
+    """The ``x``/``y`` of a model reply in absolute pixels; :class:`VLMError` when they are unusable."""
+    # Models sometimes pack the point into one list field or wrap coords in lists
+    x_raw, y_raw = _normalize_point(obj.get('x'), obj.get('y'))
+    if x_raw is None or y_raw is None:
+        raise VLMError(f'{what} missing x/y: {obj!r}')
+    try:
+        x, y = _coerce_int(x_raw), _coerce_int(y_raw)
+    except ValueError as exc:
+        raise VLMError(f'{what} has non-numeric x/y ({x_raw!r}, {y_raw!r}): {obj!r}') from exc
+    return _scale_coord(x, width, coord_space), _scale_coord(y, height, coord_space)
 
 
 def parse_action(
@@ -211,21 +208,7 @@ def parse_action(
     )
 
     if kind in (CLICK, DOUBLE_CLICK):
-        # Models sometimes pack the point into one list field or wrap coords in
-        # lists; normalise to scalars first so a list value cannot raise an
-        # unhandled TypeError (which would abort the run instead of repairing).
-        x_raw, y_raw = _normalize_point(obj.get('x'), obj.get('y'))
-        if x_raw is None or y_raw is None:
-            raise VLMError(f'{kind} action missing x/y: {obj!r}')
-        w = screen_width or 1
-        h = screen_height or 1
-        try:
-            x_val = _coerce_coord(x_raw)
-            y_val = _coerce_coord(y_raw)
-        except ValueError as exc:
-            raise VLMError(f'{kind} action has non-numeric x/y ({x_raw!r}, {y_raw!r}): {obj!r}') from exc
-        action.x = _scale_coord(x_val, w, coord_space)
-        action.y = _scale_coord(y_val, h, coord_space)
+        action.x, action.y = parse_point(obj, f'{kind} action', screen_width or 1, screen_height or 1, coord_space)
         action.button = str(obj.get('button', 'left')).lower()
     elif kind == TYPE:
         action.text = str(obj.get('text', ''))
@@ -236,7 +219,11 @@ def parse_action(
         action.combo = str(combo)
     elif kind == SCROLL:
         action.direction = str(obj.get('direction', 'down')).lower()
-        action.amount = int(obj.get('amount', 3))
+        amount = obj.get('amount', 3)
+        try:
+            action.amount = _coerce_int(amount)
+        except ValueError as exc:
+            raise VLMError(f'scroll action has non-numeric amount ({amount!r}): {obj!r}') from exc
     elif kind == WAIT:
         action.until_describe = str(obj.get('until_describe', '')) or None
     elif kind == DONE:
@@ -253,8 +240,8 @@ def parse_action(
         mem_raw = obj.get('memory_mb')
         if mem_raw is not None:
             try:
-                action.memory_mb = int(float(mem_raw))
-            except (TypeError, ValueError) as exc:
+                action.memory_mb = _coerce_int(mem_raw)
+            except ValueError as exc:
                 raise VLMError(f'restart_vm action has non-numeric memory_mb ({mem_raw!r}): {obj!r}') from exc
 
     return action

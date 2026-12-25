@@ -10,6 +10,7 @@ mixin needs from its host is declared here first.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from adare.hypervisor.base.vm import AbstractVM
@@ -41,6 +42,9 @@ class QEMUVMHost(AbstractVM):
     _libvirt_domain: Any
     _cached_guest_path: str | None
     _path_discovery_attempted: bool
+    _cached_xauthority: str | None  # set by the first discovery, absent before it
+    _external_disk_path: str | None
+    _strip_overlay_suffixes: Callable[[str], str]
     _hypervisor_config: dict[str, Any]
 
     def _ensure_libvirt_domain(self) -> Any: ...

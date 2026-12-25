@@ -3,7 +3,7 @@
 import logging
 
 from adare.api import AdareAPI
-from adare.cli.utils import handle_api_error
+from adare.cli.utils import handle_api_error, print_warnings
 from adare.console import print_success_message
 from adare.core.dto.show import RunListRequest, RunRemoveRequest
 
@@ -66,12 +66,15 @@ def _parse_filter(arguments) -> tuple:
     return project, environment, experiment
 
 
+def _list_document(key: str, rows: list[dict], warnings: list[str]) -> dict:
+    """The structured document of a list command; ``warnings`` appears only when something was left out."""
+    from adare.cli.output import is_machine_output
+
+    return {key: rows, 'warnings': warnings} if warnings and is_machine_output() else {key: rows}
+
+
 def exec_show_runs(arguments):
     """Show runs in the configured output format."""
-    import pandas as pd
-
-    from adare.frontend.terminal.console import DefaultConsole
-    from adare.frontend.terminal.run_list import RunListPanel
     from adare.run import get_formatter_from_context
 
     api = AdareAPI()
@@ -87,13 +90,19 @@ def exec_show_runs(arguments):
         handle_api_error(result)
         return
 
+    print_warnings(result)
     runs = result.data
 
     if dual_output or formatter.format_type.value != 'rich':
         # Structured output (JSON/YAML)
         run_list = [run.to_dict() for run in runs]
-        formatter.print_or_save({'runs': run_list}, output_file, dual_output)
+        formatter.print_or_save(_list_document('runs', run_list, result.warnings), output_file, dual_output)
     else:
+        import pandas as pd
+
+        from adare.frontend.terminal.console import DefaultConsole
+        from adare.frontend.terminal.run_list import RunListPanel
+
         # Rich console output - convert to DataFrame for RunListPanel
         if runs:
             runs_data = [
@@ -170,10 +179,6 @@ def exec_show_experiment(arguments):
 
 def exec_show_experiments(arguments):
     """Show experiments in the configured output format."""
-    import pandas as pd
-
-    from adare.frontend.terminal.console import DefaultConsole
-    from adare.frontend.terminal.experiment_list import ExperimentTablePanel
     from adare.run import get_formatter_from_context
 
     api = AdareAPI()
@@ -191,13 +196,19 @@ def exec_show_experiments(arguments):
         handle_api_error(result)
         return
 
+    print_warnings(result)
     experiments = result.data
 
     if dual_output or formatter.format_type.value != 'rich':
         # Structured output (JSON/YAML)
         exp_list = [exp.to_dict() for exp in experiments]
-        formatter.print_or_save({'experiments': exp_list}, output_file, dual_output)
+        formatter.print_or_save(_list_document('experiments', exp_list, result.warnings), output_file, dual_output)
     else:
+        import pandas as pd
+
+        from adare.frontend.terminal.console import DefaultConsole
+        from adare.frontend.terminal.experiment_list import ExperimentTablePanel
+
         # Rich console output - convert to DataFrame for ExperimentTablePanel
         if experiments:
             exp_data = [
@@ -222,57 +233,8 @@ def exec_show_experiments(arguments):
         DefaultConsole().print(ExperimentTablePanel(exp_df))
 
 
-def exec_show_projects(arguments):
-    """Show projects in the configured output format."""
-    import pandas as pd
-
-    from adare.frontend.terminal.console import DefaultConsole
-    from adare.frontend.terminal.project_list import ProjectTablePanel
-    from adare.run import get_formatter_from_context
-
-    api = AdareAPI()
-    formatter, output_file, dual_output = get_formatter_from_context()
-
-    # Get projects from API
-    result = api.show.list_projects()
-
-    if not result.success:
-        handle_api_error(result)
-        return
-
-    projects = result.data
-
-    if dual_output or formatter.format_type.value != 'rich':
-        # Structured output (JSON/YAML)
-        proj_list = [proj.to_dict() for proj in projects]
-        formatter.print_or_save({'projects': proj_list}, output_file, dual_output)
-    else:
-        # Rich console output - convert to DataFrame for ProjectTablePanel
-        if projects:
-            proj_data = [
-                {
-                    'name': proj.name,
-                    'description': proj.description,
-                    'created_at': proj.created_at,
-                }
-                for proj in projects
-            ]
-            proj_df = pd.DataFrame(proj_data)
-        else:
-            proj_df = pd.DataFrame()
-
-        # Printed directly, NOT wrapped in a Layout: a Layout crops its content to
-        # the terminal height and silently drops the overflowing rows, which reads
-        # as "those projects do not exist".
-        DefaultConsole().print(ProjectTablePanel(proj_df))
-
-
 def exec_show_environments(arguments):
     """Show environments in the configured output format."""
-    import pandas as pd
-
-    from adare.frontend.terminal.console import DefaultConsole
-    from adare.frontend.terminal.environment_list import EnvironmentTablePanel
     from adare.run import get_formatter_from_context
 
     api = AdareAPI()
@@ -292,6 +254,11 @@ def exec_show_environments(arguments):
         env_list = [env.to_dict() for env in environments]
         formatter.print_or_save({'environments': env_list}, output_file, dual_output)
     else:
+        import pandas as pd
+
+        from adare.frontend.terminal.console import DefaultConsole
+        from adare.frontend.terminal.environment_list import EnvironmentTablePanel
+
         # Rich console output - convert to DataFrame for EnvironmentTablePanel
         if environments:
             env_data = [

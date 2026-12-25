@@ -65,6 +65,7 @@ from adare.hypervisor.qemu.firmware import create_nvram_for_vm
 from adare.hypervisor.qemu.vm_creator.interactive import build_post_install_qemu_cmd
 from adare.hypervisor.qemu.vm_creator.os_catalog import OsDefinition
 from adare.hypervisor.qemu.vm_creator.overlay import create_work_overlay, flatten_overlay
+from adare.hypervisor.qemu.vm_creator.progress import qemu_stderr, start_qemu
 from adare.hypervisor.qemu.vm_creator.qga_utils import (
     QgaError,
     qga_exec,
@@ -211,13 +212,12 @@ def _boot_with_qga(
         headless=not sys.stdout.isatty(),
     )
     log.info('Booting provisioning session: %s', ' '.join(cmd))
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process = start_qemu(cmd)
 
     time.sleep(3)
     if process.poll() is not None:
-        stderr = process.stderr.read().decode() if process.stderr else ''
         raise RecipeProvisionError(
-            f'QEMU exited immediately while starting provisioning (code {process.returncode}): {stderr.strip()}'
+            f'QEMU exited immediately while starting provisioning (code {process.returncode}): {qemu_stderr(process)}'
         )
     return process
 

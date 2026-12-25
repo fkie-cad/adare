@@ -12,6 +12,7 @@ import pytest
 
 from adare.backend.experiment.execution.base import ActionResult
 from adare.backend.experiment.execution.simple_actions import SimpleActionsExecutor
+from adare.backend.experiment.target_resolver import TargetResolutionError
 from adare.hypervisor.qemu.utilities.click_timing import click_settle_seconds
 from adare.types.playbook import ClickAction, ClickVerify, Target, structure_action
 
@@ -317,3 +318,21 @@ def test_new_fields_parse_from_yaml():
     assert action.effect == "none" and action.verify.exists.text == "Saved"
     with pytest.raises((ValueError, cattrs.BaseValidationError)):
         structure_action({"scroll": {"direction": "down", "amount": 1, "effect": "maybe"}})
+
+
+@pytest.mark.asyncio
+async def test_verify_not_exists_does_not_hold_while_the_search_fails():
+    fake = FakeTargetResolution(appears_after_click=None)
+    fake.target_resolver.resolve_target.side_effect = TargetResolutionError("CV server down")
+    action = _click(verify=ClickVerify(not_exists=Target(text="Dialog")), verify_timeout=0)
+    result = await _executor(fake).execute_click(action)
+    assert not result.success and "not satisfied" in result.message
+
+
+@pytest.mark.asyncio
+async def test_verify_asks_again_after_a_failed_search():
+    fake = FakeTargetResolution(appears_after_click=None)
+    fake.target_resolver.resolve_target.side_effect = [TargetResolutionError("CV server busy"), MagicMock()]
+    action = _click(verify=ClickVerify(exists=Target(text="Window")), verify_timeout=5)
+    result = await _executor(fake).execute_click(action)
+    assert result.success and result.data["verified"]

@@ -72,8 +72,6 @@ docsrc/_build/
 testfile.py
 cleanup_package_dir.py
 
-# nicegui stuff
-.nicegui
 
 # MagicMock
 MagicMock/.worktrees/

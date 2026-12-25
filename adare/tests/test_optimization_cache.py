@@ -5,7 +5,16 @@ import pytest
 pytestmark = pytest.mark.unit
 
 from adare.backend.experiment.execution.target_resolution import TargetResolutionExecutor
-from adare.types.playbook import BestConfidenceStrategy, Target
+from adare.types.playbook import (
+    BestConfidenceStrategy,
+    ClosestToStrategy,
+    Offset,
+    SweepStrategy,
+    Target,
+    TextMatchConfig,
+)
+
+BEST = BestConfidenceStrategy()
 
 
 @pytest.fixture
@@ -136,3 +145,43 @@ async def test_resolve_skips_stale_cache(mock_dependencies):
     # 4. Verify it did NOT use the stale cache
     assert result == (550, 650)
     target_resolver.resolve_target.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('searched', 'clicked'),
+    [
+        (Target(text='Save', strategy=SweepStrategy(index=1)), Target(text='Save', strategy=SweepStrategy(index=2))),
+        (
+            Target(text='Save', strategy=ClosestToStrategy(x=1, y=1)),
+            Target(text='Save', strategy=ClosestToStrategy(x=900, y=9)),
+        ),
+        (
+            Target(text='S.ve', strategy=BEST),
+            Target(text='S.ve', strategy=BEST, text_match=TextMatchConfig(mode='regex')),
+        ),
+        (Target(icon='windows_explorer', strategy=BEST), Target(icon='recycle_bin', strategy=BEST)),
+        (Target(image='button.png', strategy=BEST), Target(image='button.png', strategy=BEST, min_margin=0.1)),
+        (Target(image='button.png', strategy=BEST), Target(image='button.png', strategy=BEST, offset=Offset(x=5))),
+    ],
+    ids=['sweep index', 'closest to', 'text match mode', 'icon', 'min_margin', 'offset'],
+)
+async def test_match_of_another_target_is_never_reused(mock_dependencies, searched, clicked):
+    client, target_resolver = mock_dependencies
+    executor = TargetResolutionExecutor(client, target_resolver)
+    executor.cache_match(searched, MagicMock(coordinates=(1, 2)), 'path.png')
+
+    assert await executor.resolve_target_with_steps(clicked) != (1, 2)
+    target_resolver.resolve_target.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_equal_target_reuses_the_match_whatever_its_cache_setting(mock_dependencies):
+    client, target_resolver = mock_dependencies
+    executor = TargetResolutionExecutor(client, target_resolver)
+    match = MagicMock(coordinates=(1, 2))
+    executor.cache_match(Target(text='Save', strategy=SweepStrategy(index=2)), match, 'path.png')
+
+    target = Target(text='Save', strategy=SweepStrategy(index=2), use_cache=True)
+    assert await executor.resolve_target_with_steps(target) == (1, 2)
+    target_resolver.resolve_target.assert_not_called()

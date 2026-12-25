@@ -121,7 +121,7 @@ class EventManager:
             'action_id': action_id,
             'action_description': description,
             'sequence_order': action_index,
-            'playbook_item_id': self.playbook_items_map.get(action_index),
+            'playbook_item_id': self._playbook_item_id(action_index, parent_event_id),
             'experiment_run_id': self.experiment_run_id,
             'parent_event_id': parent_event_id,
         }
@@ -133,6 +133,10 @@ class EventManager:
 
         # Generic start event for unknown action types
         return ActionStartEvent(**event_data)
+
+    def _playbook_item_id(self, action_index: int, parent_event_id: str | None) -> str | None:
+        """The item of a top-level action; None for a child, whose index counts within its container."""
+        return None if parent_event_id else self.playbook_items_map.get(action_index)
 
     def _start_event_factories(self):
         """Yield (action_class, factory_callable) pairs for start events."""
@@ -220,7 +224,7 @@ class EventManager:
             'action_id': action_id,
             'action_description': description,
             'sequence_order': action_index,
-            'playbook_item_id': self.playbook_items_map.get(action_index),
+            'playbook_item_id': self._playbook_item_id(action_index, parent_event_id),
             'experiment_run_id': self.experiment_run_id,
             'success': result.success,
             'execution_time': result.execution_time,

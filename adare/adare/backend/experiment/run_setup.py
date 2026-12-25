@@ -4,7 +4,7 @@ This module contains all the individual step functions used during experiment
 setup, execution, and teardown. These are extracted from run.py to keep each
 module under 1000 lines.
 
-The main orchestration (experiment_run, experiment_test) remains in run.py.
+The main orchestration (experiment_run) remains in run.py.
 """
 
 import logging
@@ -107,7 +107,7 @@ def __cleanup_experiment_run(experiment_run_directory: ExperimentRunDirectory):
         experiment_run_directory.clean()
 
 
-def step_initialize(context: ExperimentRunCtx, fake: bool = False, run_ulid: str = None):
+def step_initialize(context: ExperimentRunCtx, fake: bool = False, run_ulid: str | None = None):
     # Initialize experiment run in database (using optional specific ULID if provided)
     context.experiment_run_ulid = experiment_database.initialize_experiment_run(
         context.config.project_path, fake, id=run_ulid

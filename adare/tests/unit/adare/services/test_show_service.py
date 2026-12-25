@@ -8,7 +8,7 @@ from adare.services.show_service import ShowService
 
 pytestmark = pytest.mark.unit
 
-_SDA = "adare.database.api.structured_data.StructuredDataApi"
+_SDA = "adare.services.show_service.read_database"
 
 
 @pytest.fixture
@@ -100,7 +100,7 @@ _TF = dict(
 
 
 def _sda_ctx(mock_cls):
-    """Wire up StructuredDataApi context manager, return inner context."""
+    """Wire up the read_database context manager, return inner context."""
     ctx = MagicMock()
     mock_cls.return_value.__enter__ = MagicMock(return_value=ctx)
     mock_cls.return_value.__exit__ = MagicMock(return_value=False)

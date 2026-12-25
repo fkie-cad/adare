@@ -14,6 +14,18 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 
+def _screenshot_params(screenshot_data: dict[str, Any]) -> dict[str, Any]:
+    """Screenshot and offset parameters that all CV tools share."""
+    if not screenshot_data or 'image' not in screenshot_data:
+        raise ValueError("Invalid screenshot data: missing 'image' key")
+    offset = screenshot_data.get('offset') or {}
+    try:
+        data = screenshot_data['image']['data']
+    except KeyError as e:
+        raise ValueError(f"Screenshot data missing required field: {e}") from e
+    return {'screenshot_base64': data, 'offset_x': offset.get('x', 0), 'offset_y': offset.get('y', 0)}
+
+
 class CVService:
     """
     Computer Vision service using MCP CV server for visual analysis.
@@ -27,7 +39,9 @@ class CVService:
         Initialize CV service.
 
         Args:
-            mcp_client: MCP client instance with CV server tools
+            mcp_client: ``target_resolver.CVServerClient`` (or anything with its ``call_tool``);
+                it raises a RuntimeError when the search could not be done, so that a
+                broken CV server is never read as "not on the screen"
         """
         self.mcp_client = mcp_client
 
@@ -47,34 +61,13 @@ class CVService:
             ValueError: If screenshot data is invalid
             RuntimeError: If CV server call fails
         """
-        if not screenshot_data or 'image' not in screenshot_data:
-            raise ValueError("Invalid screenshot data: missing 'image' key")
-
-        try:
-            log.debug(f"CV Service: Searching for text '{text}'")
-
-            result = await self.mcp_client.call_tool(
-                "find_text",
-                text=text,
-                screenshot_base64=screenshot_data['image']['data'],
-                offset_x=screenshot_data.get('offset', {}).get('x', 0),
-                offset_y=screenshot_data.get('offset', {}).get('y', 0),
-                format=format,
-            )
-
-            locations = result.get('locations', [])
-            log.debug(f"CV Service: Found {len(locations)} matches for text '{text}'")
-
-            return locations
-
-        except KeyError as e:
-            raise ValueError(f"Screenshot data missing required field: {e}") from e
-        except Exception as e:
-            log.error(f"CV Service: find_text failed: {e}", exc_info=True)
-            raise RuntimeError(f"CV server text search failed: {e}") from e
+        params = {'text': text, **_screenshot_params(screenshot_data), 'format': format}
+        locations = (await self.mcp_client.call_tool('find_text', params)).get('locations', [])
+        log.debug(f"CV Service: Found {len(locations)} matches for text '{text}'")
+        return locations
 
     async def find_icon(
-        self, icon_path: Path, screenshot_data: dict[str, Any], threshold: float = 0.5, max_results: int = 10
+        self, icon_path: Path, screenshot_data: dict[str, Any], threshold: float = 0.7, max_results: int = 10
     ) -> list[dict[str, Any]]:
         """
         Find icon/image in screenshot.
@@ -82,7 +75,8 @@ class CVService:
         Args:
             icon_path: Path to icon image file
             screenshot_data: Screenshot dict with 'image' and 'offset' keys
-            threshold: Matching threshold (0.0 to 1.0)
+            threshold: Matching threshold (0.0 to 1.0); the default is the one click targets
+                use, below it key-point matches appear on screens without the icon
             max_results: Maximum number of results to return
 
         Returns:
@@ -95,39 +89,16 @@ class CVService:
         """
         if not icon_path.exists():
             raise FileNotFoundError(f"Icon file not found: {icon_path}")
-
-        if not screenshot_data or 'image' not in screenshot_data:
-            raise ValueError("Invalid screenshot data: missing 'image' key")
-
+        params = _screenshot_params(screenshot_data)
         try:
-            log.debug(f"CV Service: Searching for icon '{icon_path.name}'")
-
-            # Load and encode icon image
-            icon_bytes = icon_path.read_bytes()
-            icon_base64 = base64.b64encode(icon_bytes).decode('utf-8')
-
-            result = await self.mcp_client.call_tool(
-                "find_icon",
-                icon_base64=icon_base64,
-                screenshot_base64=screenshot_data['image']['data'],
-                offset_x=screenshot_data.get('offset', {}).get('x', 0),
-                offset_y=screenshot_data.get('offset', {}).get('y', 0),
-                threshold=threshold,
-                max_results=max_results,
-            )
-
-            locations = result.get('locations', [])
-            log.debug(f"CV Service: Found {len(locations)} matches for icon '{icon_path.name}'")
-
-            return locations
-
+            icon_base64 = base64.b64encode(icon_path.read_bytes()).decode('utf-8')
         except OSError as e:
             raise FileNotFoundError(f"Failed to read icon file {icon_path}: {e}") from e
-        except KeyError as e:
-            raise ValueError(f"Screenshot data missing required field: {e}") from e
-        except Exception as e:
-            log.error(f"CV Service: find_icon failed: {e}", exc_info=True)
-            raise RuntimeError(f"CV server icon search failed: {e}") from e
+
+        params = {'icon_base64': icon_base64, **params, 'threshold': threshold, 'max_results': max_results}
+        locations = (await self.mcp_client.call_tool('find_icon', params)).get('locations', [])
+        log.debug(f"CV Service: Found {len(locations)} matches for icon '{icon_path.name}'")
+        return locations
 
     async def get_all_text(self, screenshot_data: dict[str, Any], format: str = "json") -> list[dict[str, Any]]:
         """
@@ -144,27 +115,7 @@ class CVService:
             ValueError: If screenshot data is invalid
             RuntimeError: If CV server call fails
         """
-        if not screenshot_data or 'image' not in screenshot_data:
-            raise ValueError("Invalid screenshot data: missing 'image' key")
-
-        try:
-            log.debug("CV Service: Extracting all text from screenshot")
-
-            result = await self.mcp_client.call_tool(
-                "get_all_text",
-                screenshot_base64=screenshot_data['image']['data'],
-                offset_x=screenshot_data.get('offset', {}).get('x', 0),
-                offset_y=screenshot_data.get('offset', {}).get('y', 0),
-                format=format,
-            )
-
-            all_text = result.get('all_text', [])
-            log.debug(f"CV Service: Extracted {len(all_text)} text elements")
-
-            return all_text
-
-        except KeyError as e:
-            raise ValueError(f"Screenshot data missing required field: {e}") from e
-        except Exception as e:
-            log.error(f"CV Service: get_all_text failed: {e}", exc_info=True)
-            raise RuntimeError(f"CV server text extraction failed: {e}") from e
+        params = {**_screenshot_params(screenshot_data), 'format': format}
+        all_text = (await self.mcp_client.call_tool('get_all_text', params)).get('all_text', [])
+        log.debug(f"CV Service: Extracted {len(all_text)} text elements")
+        return all_text

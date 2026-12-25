@@ -32,6 +32,8 @@ from typing import Any
 from fastmcp.utilities.types import Image as FastMCPImage
 from PIL import Image
 
+from adare.backend.experiment.target_resolver import TargetResolutionError
+
 log = logging.getLogger(__name__)
 
 #: Wait after a recorded click/keyboard step before reading the screen it produced
@@ -92,6 +94,7 @@ class GuiMcpServer:
         # Generated verify: wait for the step's effect, then a confirm frame a moment later
         self.verify_settle_seconds = _VERIFY_SETTLE_SECONDS
         self.verify_confirm_seconds = 0.5
+        # The current screen as far as known: every action makes it out of date
         self._last_png: bytes | None = None
 
         self.mcp = self._build_mcp()
@@ -259,6 +262,7 @@ class GuiMcpServer:
     async def click(self, x: int, y: int, *, button: str = 'left', describe: str = '') -> dict[str, Any]:
         png = (self._last_png or await self._capture()) if self._recording else None
         result = await self._executor.click(int(x), int(y), button_type=button)
+        self._last_png = None
         if self._recording:
             self._recorder.record_click(
                 png,
@@ -274,6 +278,7 @@ class GuiMcpServer:
     async def type_text(self, text: str, *, describe: str = '') -> dict[str, Any]:
         before = await self._capture() if self._recording else None
         result = await self._executor.keyboard('type', text)
+        self._last_png = None
         if self._recording:
             self._recorder.record_type(text, describe)
             await self._attach_effect(before, result)
@@ -283,6 +288,7 @@ class GuiMcpServer:
         before = await self._capture() if self._recording else None
         action_type = 'hotkey' if '+' in combo else 'press'
         result = await self._executor.keyboard(action_type, combo)
+        self._last_png = None
         if self._recording:
             self._recorder.record_key(combo, describe)
             await self._attach_effect(before, result)
@@ -290,6 +296,7 @@ class GuiMcpServer:
 
     async def scroll(self, direction: str, amount: int = 3, *, describe: str = '') -> dict[str, Any]:
         result = await self._executor.scroll(direction, int(amount))
+        self._last_png = None
         if self._recording:
             self._recorder.record_scroll(direction, int(amount), describe)
         return result
@@ -298,6 +305,7 @@ class GuiMcpServer:
         import asyncio
 
         await asyncio.sleep(float(seconds))
+        self._last_png = None
         if self._recording:
             self._recorder.record_idle(float(seconds), f'wait {seconds}s')
         return {'status': 'success', 'message': f'waited {seconds}s'}
@@ -305,9 +313,12 @@ class GuiMcpServer:
     # -- grounding aids -----------------------------------------------------
 
     async def _resolve(self, target: Any) -> dict[str, Any]:
-        png = self._last_png or await self._capture()
-        b64 = base64.b64encode(png).decode('ascii')
-        match = await self._resolver.resolve_target(target, screenshot_base64=b64)
+        # Always the screen as it is now: a cached frame may predate the last action
+        b64 = base64.b64encode(await self._capture()).decode('ascii')
+        try:
+            match = await self._resolver.resolve_target(target, screenshot_base64=b64)
+        except TargetResolutionError as exc:
+            return {'status': 'error', 'message': str(exc)}
         if match is None:
             return {'status': 'not_found'}
         x, y = match.coordinates

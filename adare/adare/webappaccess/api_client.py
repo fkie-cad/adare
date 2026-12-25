@@ -246,47 +246,6 @@ class ApiClient:
         log.warning(f'Check run request failed with status {response.status_code}')
         return False
 
-    def get_run_details(self, run_ulid: str) -> dict | None:
-        """
-        Retrieve experiment run details from the server.
-
-        Args:
-            run_ulid: ULID of the experiment run
-
-        Returns:
-            Dictionary containing run details, or None if not found
-
-        Raises:
-            ApiConnectionError: If network/server error occurs
-        """
-        url = f'{config_server.API_URL}run/run_{run_ulid}/'
-
-        try:
-            response = requests.get(url, timeout=config_server.TIMEOUT_SECONDS)
-        except requests.exceptions.Timeout:
-            raise ApiConnectionError(
-                log,
-                f'Request to {url} timed out',
-                possible_solutions=['Check your network connection', 'Try again later'],
-            ) from None
-        except requests.exceptions.ConnectionError as e:
-            raise ApiConnectionError(
-                log,
-                f'Failed to connect to server: {str(e)}',
-                possible_solutions=['Check server URL in config', 'Verify server is running'],
-            ) from e
-
-        if response.status_code == 200:
-            return response.json()
-        if response.status_code == 404:
-            log.warning(f'Run {run_ulid} not found on server')
-            return None
-        raise ApiConnectionError(
-            log,
-            f'Failed to retrieve run details (status {response.status_code})',
-            possible_solutions=['Check run ULID', 'Verify server is running'],
-        )
-
 
 # Convenience functions for backward compatibility and simple usage
 

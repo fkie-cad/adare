@@ -9,88 +9,20 @@ Framework for detecting forensic artifact changes across OS/software versions us
 - **adarelib/** – Shared utilities & test functions
 - **docsrc/** – Documentation
 
-## CV Server: Multi-Method Aggregated Detection Pipeline
+## CV Server
 
-**Goal**: Maximize detection robustness by running all applicable methods and aggregating results, preventing false negatives while maintaining precision.
+`find_icon` runs independent stages at the same time and merges their matches: Canny edges and
+grayscale template, both over scales 0.1-10x; ORB (textured icons only, decided by Laplacian
+variance); SIFT; template at 1.0x. Each similarity is multiplied by the method weight
+(`CVConstants.METHOD_WEIGHTS`), then a global NMS (IoU 0.5) removes duplicates; ties depend on
+stage order. The result has locations, similarities, sizes, primary and contributing methods.
 
-**Architecture** (6-stage parallel aggregated pipeline):
-1. **Stage 0**: Canny edge-based multi-scale template matching (0.85 threshold, 0.1-10.0x scale)
-   - Lighting-invariant detection using structural outlines (focuses on shape, not color/intensity)
-   - Robust to theme changes (light/dark mode), color variations, tint differences
-   - Auto-threshold Canny edge detection (median * 0.66/1.33)
-   - Edge dilation (1 iteration) for sub-pixel shift tolerance
-   - Same scale range as Stage 1 (0.1-10.0x, 28 scales: fine 0.1 steps below 1.0x, coarse 0.5 steps above)
-   - Skips matching if edges too sparse (<5% density)
-   - Early termination on high confidence (>0.95)
-   - **Returns ALL matches** above fallback threshold (0.75) with NMS deduplication
-   - **Weight: 1.0** (highest priority - theme invariant)
-
-2. **Stage 1**: Multi-scale template matching (0.9 threshold, 0.1-10.0x scale)
-   - Extended range: 0.1x to 10.0x (28 scales: fine 0.1 steps below 1.0x, coarse 0.5 steps above)
-   - Minimum 10x10 pixel constraint prevents sub-10px misdetections
-   - Early termination optimization (stops when similarity > 0.95)
-   - Acts as precision gate to prevent ORB false positives on text edges
-   - **Adaptive mask validation**: Combines absolute minimum (25px) with ratio-based threshold (10% opaque)
-   - **Size-invariant variance**: Normalizes by total area (w×h) to enable cross-scale comparison
-   - **Degenerate mask detection**: Rejects masks with <5% opaque pixels (safety net)
-   - **Returns ALL matches** above fallback threshold (0.8) with NMS deduplication
-   - **Weight: 0.95** (high - pixel exact matching)
-
-3. **Stage 2**: Laplacian variance gatekeeper (threshold: 0.5)
-   - Analyzes icon texture complexity to determine ORB suitability
-   - Flat icons (variance <0.5) skip ORB to avoid matching text edges
-   - Textured icons (variance >0.5) proceed to ORB
-
-4. **Stage 3**: ORB feature matching (textured icons only)
-   - Handles scaled/rotated complex icons (~30-80ms)
-   - Only runs if Stage 2 approves (prevents false positives on flat icons)
-   - **Weight: 0.85** (good but prone to text false positives)
-
-5. **Stage 4**: SIFT fallback
-   - Most robust for gradient/complex icons (~80-120ms)
-   - Match counts normalized to 0.0-1.0 (20+ matches = 1.0 confidence)
-   - **Weight: 0.90** (robust for complex icons)
-
-6. **Stage 5**: Template matching at 0.75 threshold (catch-all)
-   - Final attempt with relaxed threshold (~10-20ms)
-   - **Weight: 0.80** (catch-all with relaxed threshold)
-
-**Aggregation Strategy**:
-- **All methods run** (no early exits except ORB gatekeeper at Stage 2)
-- **Method weighting**: Canny (1.0) > Multi-scale (0.95) > SIFT (0.90) > ORB (0.85) > Template (0.80)
-- **Similarity normalization**: SIFT match counts → 0.0-1.0 range (count/20, capped at 1.0)
-- **Weighted similarity**: raw_similarity × method_weight
-- **Global NMS**: IoU threshold 0.5, removes cross-method duplicates using weighted similarities
-- **Method provenance**: Track contributing methods for each final location
-- **Result format**: Returns locations, similarities, primary method, and contributing methods list
-
-**Key Benefits**:
-- ✅ **No false negatives from early exit**: All methods run, aggregate results
-- ✅ **Method diversity**: Multiple detection principles increase robustness
-- ✅ **Forensic auditability**: Track which methods detected each icon
-- ✅ **Confidence ranking**: Weighted similarities prioritize reliable detections
-- ✅ **Precision maintained**: Global NMS prevents duplicate reporting
-- ✅ **Lighting/theme invariant**: Canny edge detection ignores color/intensity variations
-- ✅ **Extreme scale handling**: 10% to 1000% of original size
-
-**Performance**:
-- **Total pipeline**: ~200ms-1350ms (all applicable methods, deterministic)
-- **Acceptable for forensic analysis**: Accuracy prioritized over speed
-- **Stage 0** (Canny edge): ~50-560ms (28 scales, early termination on >0.95 match)
-- **Stage 1** (Multi-scale template): ~20-560ms (28 scales, early termination on >0.95 match)
-- **Stage 3** (ORB): ~30-80ms (textured icons only)
-- **Stage 4** (SIFT): ~80-120ms
-- **Stage 5** (Template fallback): ~10-20ms
-
-**Implementation** (`adare-cv-server/`):
-- `constants.py` - Detection constants, method weights, NMS threshold
-- `image_processing.py` - `DetectionMatch` dataclass, `IconComplexityAnalyzer`, `non_maximum_suppression()`
-- `feature_matching.py` - All matchers return scale/size metadata in `FeatureMatchingResult`
-- `server.py` - `find_icon()` function with aggregation pipeline, helper functions:
-  - `_normalize_similarity()` - SIFT match count → 0.0-1.0
-  - `_get_method_weight()` - Lookup method weights
-  - `_estimate_match_size()` - Compute bounding box from scale
-  - `_aggregate_matches()` - Global NMS + method grouping
+- Typical time on 1080p frames: 0.3 s for opaque icons, 1.2 s for icons with an alpha channel.
+- Threads: `ADARE_CV_THREADS`, `ADARE_CV_MAX_THREADS`, `ADARE_CV_PARALLEL_STAGES`.
+- Code (`adare-cv-server/`): `server.py` (stages, aggregation), `feature_matching.py` (matchers),
+  `scale_search.py` (scales, threads), `result_cache.py`.
+- `tests/test_find_icon_golden.py` pins the results: re-record only for an intended change.
+- A failed search raises `TargetResolutionError` on the host; it never counts as "not found".
 
 ## Playbook Execution Model
 **Database-driven approach** for scalability and forensic auditability:
@@ -134,15 +66,17 @@ file. Nested `with api:` blocks on one instance join the outer session; only the
 
 ## Test Execution Performance
 
-### Testfunction Caching (2026-02-06)
-**Problem**: Testfunction discovery ran on every test execution, taking ~32 seconds to load/compile all Python modules.
+### Testfunction Caching
+**Problem**: Discovering testfunctions imports their Python modules, which is too slow to repeat for every test.
 
-**Solution**: Instance-level caching in `AdareVMServer._testfunction_cache`
-- First test pays 32s discovery cost (one-time per VM session)
-- Subsequent tests have zero discovery overhead (instant cache lookup)
-- Cache persists for VM lifetime (requires restart to pick up testfunction changes)
+**Solution**: The agent loads the uploaded collections once per upload (`TestToolsMixin._load_testfunctions`).
+- Loading starts in a worker thread right after `upload_testfunctions`; the first test waits for it if needed.
+- A new upload replaces the loaded testfunctions and deletes the old directory. No VM restart is needed.
+- A failed upload keeps the previous testfunctions.
+- If a module fails to import during the preload, the first test loads again.
 
-**Impact**: Experiments with 20+ tests save ~10 minutes of discovery overhead
+**Cost**: measured on a development Mac for all 17 collections: 0.2 s, or 1.5 s without bytecode, mostly
+pandas/openpyxl for `excel`. Not measured in a guest.
 
 ### Test Timeouts
 Tests support configurable timeouts via the `timeout` field:

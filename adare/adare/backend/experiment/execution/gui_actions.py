@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from adare.backend.events.emitters import emit_action
 from adare.backend.experiment.screenshot_store import store_screenshot
+from adare.backend.experiment.target_resolver import TargetResolutionError
 from adare.types.playbook import (
     ClickAction,
     ClickVerify,
@@ -195,9 +196,13 @@ class GUIActionsMixin(_Host):
             )
             if screenshot_base64:
                 self.target_resolution.begin_resolution()
-                match = await self.target_resolution.target_resolver.resolve_target(target, screenshot_base64)
-                if (match is not None) == want_exists:
-                    return True
+                try:
+                    match = await self.target_resolution.target_resolver.resolve_target(target, screenshot_base64)
+                    if (match is not None) == want_exists:
+                        return True
+                except TargetResolutionError as e:
+                    # Neither found nor absent: ask again until the timeout
+                    log.warning(f"Verify: could not search the screenshot: {e}")
             else:
                 log.warning("Verify: could not take a screenshot")
             if time.monotonic() >= deadline:

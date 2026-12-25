@@ -1,12 +1,10 @@
 """OCR processing: per-frame cached OCR, text matching and search."""
 
-import asyncio
 import hashlib
 import io
 import logging
 import re
 import time
-from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
@@ -17,6 +15,7 @@ import numpy as np
 from .constants import OCRConstants, OCRProfiles
 from .exceptions import OCRProcessingError
 from .ocr_engines import OcrEngine, fingerprint_key, get_engine
+from .result_cache import ResultCache
 
 log = logging.getLogger(__name__)
 
@@ -45,62 +44,12 @@ def decode_screenshot(screenshot_bytes: bytes) -> np.ndarray:
     return img
 
 
-class _OcrResultCache:
-    """LRU of OCR results per (screenshot bytes, engine fingerprint), single-flight.
-
-    The same frame is OCR'd repeatedly by the client (multi-leaf wait_until, `when`
-    conditions, ClosestTo reference + target, failure evidence, polling an
-    unchanged screen). A hit returns exactly what a fresh run would, because the key
-    covers the bytes and everything that determines the engine's output.
-    Concurrent requests for the same key await one computation.
-    """
-
-    def __init__(self, maxsize: int):
-        self.maxsize = maxsize
-        self._results: OrderedDict[str, list[Any]] = OrderedDict()
-        self._inflight: dict[str, asyncio.Future] = {}
-        self.hits = 0
-        self.misses = 0
-
-    def clear(self) -> None:
-        self._results.clear()
-        self._inflight.clear()
-
-    async def get_or_compute(self, key: str, compute) -> list[Any]:
-        if key in self._results:
-            self._results.move_to_end(key)
-            self.hits += 1
-            log.info(f"OCR cache hit ({self.hits} hits / {self.misses} misses)")
-            return self._results[key]
-
-        loop = asyncio.get_running_loop()
-        pending = self._inflight.get(key)
-        # A future from another (finished) event loop - e.g. an earlier asyncio.run()
-        # by an in-process caller - can never complete here; recompute instead.
-        if pending is not None and pending.get_loop() is loop:
-            self.hits += 1
-            log.info("OCR cache: awaiting identical in-flight request")
-            return await asyncio.shield(pending)
-
-        self.misses += 1
-        future = loop.run_in_executor(_OCR_EXECUTOR, compute)
-        self._inflight[key] = future
-        try:
-            result = await asyncio.shield(future)
-        finally:
-            if self._inflight.get(key) is future:
-                del self._inflight[key]
-        self._results[key] = result
-        self._results.move_to_end(key)
-        while len(self._results) > self.maxsize:
-            self._results.popitem(last=False)
-        return result
-
-
 class OCRProcessor:
     """Runs the process's pinned OCR engine (see ocr_engines) with a per-frame cache."""
 
-    _cache = _OcrResultCache(OCRConstants.OCR_CACHE_SIZE)
+    # The client OCRs the same frame repeatedly (multi-leaf wait_until, `when` conditions,
+    # ClosestTo reference + target, failure evidence, polling an unchanged screen).
+    _cache = ResultCache('OCR', OCRConstants.OCR_CACHE_SIZE, _OCR_EXECUTOR)
 
     @staticmethod
     def _run_engine(engine: OcrEngine, screenshot_bytes: bytes) -> list[tuple[list[list[float]], tuple[str, float]]]:

@@ -24,7 +24,6 @@ from adare.core.dto.web import (
     PublishRunRequest,
     SyncRequest,
     SyncResult,
-    UploadRunRequest,
     WebLoginResult,
     WebLogoutResult,
     WebStatusResult,
@@ -348,41 +347,6 @@ class WebService:
     # =========================================================================
     # Upload/Publish Operations
     # =========================================================================
-
-    def upload_run(self, request: UploadRunRequest) -> Result[PublishResult]:
-        """
-        Upload an experiment run to the server.
-
-        Args:
-            request: UploadRunRequest with run ULID
-
-        Returns:
-            Result[PublishResult] with upload status.
-        """
-        from adare.database.api.serialize import RunSerializationError
-        from adare.webappaccess.upload import publish_experiment_run
-
-        try:
-            publish_experiment_run(request.ulid, request.project_path)
-            return Result.ok(PublishResult(published=True, message=f"Run '{request.ulid}' uploaded successfully"))
-
-        except RunSerializationError as e:
-            # The run itself is the problem (unpublished experiment/environment,
-            # unmappable status, ...). Reporting a network hint here sent users
-            # chasing the wrong thing for a purely local error.
-            log.error(f"Cannot serialize run for upload: {e}")
-            return Result.fail(
-                code="RunSerializationError",
-                message=f"Cannot upload run: {e}",
-                solutions=['adare web submit experiment <name>', 'adare web sync'],
-            )
-        except (ConnectionError, OSError, SQLAlchemyError) as e:
-            log.error(f"Failed to upload run: {e}")
-            return Result.fail(
-                code="UploadError",
-                message=f"Failed to upload run: {e}",
-                solutions=['Check your internet connection', 'Verify you are logged in'],
-            )
 
     def publish_run(self, request: PublishRunRequest) -> Result[PublishResult]:
         """

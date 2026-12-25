@@ -477,24 +477,3 @@ def exec_testfunction_versions(arguments):
                 fv = entry['file_version']
                 console.print(f'  v{entry["version"]}  {str(entry["sha256"])[:12]}  file v{fv}  {created}{marker}')
     console.print()
-
-
-def exec_check_testfunction_exists(arguments):
-    """Check if a testfunction exists in the database using AdareAPI."""
-    from pathlib import Path
-
-    # Extract testfunction name from path if it's a directory
-    testfunction_name = Path(arguments.name).name if Path(arguments.name).is_dir() else arguments.name
-
-    api = AdareAPI()
-    result = api.testfunction.exists(testfunction_name)
-
-    if result.success:
-        if result.data.exists:
-            print("exists")
-            exit(0)
-        else:
-            print("not_found")
-            exit(1)
-    else:
-        handle_api_error(result)

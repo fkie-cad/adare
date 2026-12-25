@@ -7,8 +7,11 @@ from pathlib import Path
 import adare.backend.experiment.database as experiment_database
 from adare.backend.experiment.event_listeners import (
     create_and_start_flow_console,
+    release_flow_console,
     start_event_listeners,
+    stop_event_listeners,
 )
+from adare.backend.experiment.run_options import apply_run_options
 from adare.backend.experiment.run_setup import (  # noqa: F401
     _ensure_and_copy_adare_log_to_run_directory,
     _resolve_and_store_test_execution_mode,
@@ -29,6 +32,7 @@ from adare.backend.experiment.run_setup import (  # noqa: F401
     step_start_mcp_server,
     step_validate_integrity,
 )
+from adare.backend.experiment.run_tally import summary_arguments
 from adare.backend.experiment.runctx import ExperimentConfig, ExperimentRunCtx
 from adare.backend.experiment.stagectxmanager import StageCtxManager
 from adare.backend.experiment.step_runner import ExperimentStepRunner
@@ -51,30 +55,12 @@ logging.getLogger('httpx').setLevel(logging.WARNING)
 logging.getLogger('httpcore').setLevel(logging.WARNING)
 
 
-def _playbook_settings_memory(project_path: Path, experiment_name: str) -> int | None:
-    """Read ``settings.vm_memory`` (MB) from the experiment playbook, if any.
+def _playbook_settings(project_path: Path, experiment_name: str):
+    """The experiment playbook's ``settings``, or None when it has none or cannot be read.
 
-    Best-effort: returns None when the playbook is absent, unparseable, or the
-    field is unset. The playbook is parsed authoritatively later during setup,
-    so a parse error here is not fatal — we simply fall through to defaults.
+    Best-effort: the playbook is parsed authoritatively later during setup, so a parse
+    error here is not fatal, the defaults apply.
     """
-    try:
-        from adare.backend.experiment.directory import ExperimentDirectory
-        from adare.types.playbook import parse_playbook
-
-        exp_dir = ExperimentDirectory(project_path, experiment_name)
-        if not exp_dir.playbookfile.exists():
-            return None
-        playbook = parse_playbook(exp_dir.playbookfile)
-    except (FileNotFoundError, OSError, ValueError, KeyError, TypeError) as e:
-        log.warning(f"Could not read settings.vm_memory from playbook: {e}")
-        return None
-    settings = getattr(playbook, 'settings', None)
-    return getattr(settings, 'vm_memory', None) if settings else None
-
-
-def _playbook_settings_backend(project_path: Path, experiment_name: str):
-    """The experiment playbook's ``settings`` object (for ``settings.backend``), or None when unreadable."""
     try:
         from adare.backend.experiment.directory import ExperimentDirectory
         from adare.types.playbook import parse_playbook
@@ -84,7 +70,28 @@ def _playbook_settings_backend(project_path: Path, experiment_name: str):
             return None
         return getattr(parse_playbook(exp_dir.playbookfile), 'settings', None)
     except (FileNotFoundError, OSError, ValueError, KeyError, TypeError) as e:
-        log.warning(f"Could not read settings.backend from playbook: {e}")
+        log.warning(f"Could not read the settings of the playbook: {e}")
+        return None
+
+
+def _playbook_settings_memory(project_path: Path, experiment_name: str) -> int | None:
+    """``settings.vm_memory`` (MB) of the experiment playbook, if any."""
+    return getattr(_playbook_settings(project_path, experiment_name), 'vm_memory', None)
+
+
+def _guest_platform(project_path: Path, environment_name: str) -> str | None:
+    """The platform the environment file names; None without a file or when it cannot be opened."""
+    if not environment_name:
+        return None
+    from adare.backend.environment import database as environment_database
+    from adare.types.environment import parse_environment_file
+
+    try:
+        environment_file = environment_database.get_environment_path_by_project_and_name(project_path, environment_name)
+        return parse_environment_file(environment_file).os.platform if environment_file else None
+    except (FileNotFoundError, OSError) as e:
+        # Only file system related errors, not environment validation errors
+        log.warning(f"Could not determine guest platform for memory defaults: {e}")
         return None
 
 
@@ -219,106 +226,24 @@ async def experiment_run(
         file_log_level=file_log_level,
     )
 
-    # Determine guest platform early to set platform-specific defaults
-    # We need to get the environment info to determine the platform
-    try:
-        environment_file = None
-        if environment_name:
-            from adare.backend.environment import database as environment_database
-
-            environment_file = environment_database.get_environment_path_by_project_and_name(
-                project_path, environment_name
-            )
-
-        if environment_file:
-            from adare.types.environment import parse_environment_file
-
-            environment_metadata = parse_environment_file(environment_file)
-            guest_platform = environment_metadata.os.platform
-
-            # Memory precedence: CLI override > playbook settings.vm_memory >
-            # platform default. settings.vm_memory carries a RAM size a prior
-            # run recorded as working, so replays boot there without rediscovery.
-            if vm_memory is not None:
-                config.vm_memory = vm_memory
-                log.info(f"Using custom VM memory: {vm_memory}MB")
-            else:
-                settings_memory = _playbook_settings_memory(project_path, experiment_name)
-                if settings_memory:
-                    config.vm_memory = settings_memory
-                    log.info(f"Using playbook settings.vm_memory: {settings_memory}MB")
-                elif 'windows' in guest_platform.lower():
-                    config.vm_memory = 8192  # 8GB for Windows
-                    log.info("Using Windows default VM memory: 8192MB")
-                else:
-                    config.vm_memory = 4096  # 4GB for Linux
-                    log.info("Using Linux default VM memory: 4096MB")
-        else:
-            # Fallback: CLI override > playbook settings > keep default
-            if vm_memory is not None:
-                config.vm_memory = vm_memory
-                log.info(f"Using custom VM memory: {vm_memory}MB")
-            else:
-                settings_memory = _playbook_settings_memory(project_path, experiment_name)
-                if settings_memory:
-                    config.vm_memory = settings_memory
-                    log.info(f"Using playbook settings.vm_memory: {settings_memory}MB")
-    except (FileNotFoundError, OSError) as e:
-        # Only catch file system related errors, not environment validation errors
-        log.warning(f"Could not determine guest platform for memory defaults: {e}")
-        # Fallback: CLI override > playbook settings > keep default
-        if vm_memory is not None:
-            config.vm_memory = vm_memory
-            log.info(f"Using custom VM memory: {vm_memory}MB")
-        else:
-            settings_memory = _playbook_settings_memory(project_path, experiment_name)
-            if settings_memory:
-                config.vm_memory = settings_memory
-                log.info(f"Using playbook settings.vm_memory: {settings_memory}MB")
-
-    # Override VM CPU settings if provided via CLI
-    if vm_cpus is not None:
-        config.vm_cpus = vm_cpus
-        log.info(f"Using custom VM CPUs: {vm_cpus}")
-
-    # Override GUI mode if provided via CLI
-    if gui_mode is not None:
-        config.gui_mode_override = gui_mode
-        log.info(f"Using custom GUI mode: {gui_mode}")
-
-    # Override test execution mode if provided via CLI
-    if test_exec_mode is not None:
-        config.test_mode_override = test_exec_mode
-        log.info(f"Using custom test execution mode: {test_exec_mode}")
-
-    # Guest backend: CLI > ADARE_BACKEND > playbook settings.backend > agent
-    from adare.backend.hostside import resolve_backend
-
-    config.backend = resolve_backend(backend, _playbook_settings_backend(project_path, experiment_name))
-    if config.backend != 'agent':
-        log.info(f"Using guest backend: {config.backend}")
-
-    # Set filesystem diff parameters
-    if diff is not None:
-        config.enable_diff = diff
-        log.info(f"Filesystem diff CLI override: {'enabled' if diff else 'disabled'}")
-    if diff_mode is not None:
-        config.diff_mode = diff_mode
-        log.info(f"Filesystem diff mode: {diff_mode}")
-
-    # Disk image export / pcap capture CLI overrides (None = defer to playbook Settings)
-    if export_disk_image is not None:
-        config.export_disk_image = export_disk_image
-        log.info(f"Disk image export CLI override: {'enabled' if export_disk_image else 'disabled'}")
-    if capture_pcap is not None:
-        config.capture_pcap = capture_pcap
-        log.info(f"pcap capture CLI override: {'enabled' if capture_pcap else 'disabled'}")
-    if filter_pcap is not None:
-        config.filter_pcap = filter_pcap
-        log.info(f"pcap ADARE-traffic filter CLI override: {'enabled' if filter_pcap else 'disabled'}")
-    if export_memory_dump is not None:
-        config.export_memory_dump = export_memory_dump
-        log.info(f"Memory dump CLI override: {'enabled' if export_memory_dump else 'disabled'}")
+    apply_run_options(
+        config,
+        {
+            'vm_memory': vm_memory,
+            'vm_cpus': vm_cpus,
+            'gui_mode_override': gui_mode,
+            'test_mode_override': test_exec_mode,
+            'backend': backend,
+            'enable_diff': diff,
+            'diff_mode': diff_mode,
+            'export_disk_image': export_disk_image,
+            'capture_pcap': capture_pcap,
+            'filter_pcap': filter_pcap,
+            'export_memory_dump': export_memory_dump,
+        },
+        settings=_playbook_settings(project_path, experiment_name),
+        guest_platform=_guest_platform(project_path, environment_name),
+    )
 
     experiment_run_context = ExperimentRunCtx(config)
     # Respect the --debug-screenshots CLI flag (default: False unless flag is provided)
@@ -328,6 +253,7 @@ async def experiment_run(
         step_initialize(experiment_run_context, fake=True, run_ulid=run_ulid)  # Test mode: creates fake run
     else:
         step_initialize(experiment_run_context, run_ulid=run_ulid)  # Production mode: creates real run
+    assert experiment_run_context.experiment_run_ulid is not None  # set by step_initialize
 
     # Create an asyncio Event to signal shutdown.
     stop_event = asyncio.Event()
@@ -697,20 +623,14 @@ async def experiment_run(
 
             await asyncio.to_thread(wait_for_pending)
 
-            # Give time for all events to be processed before stopping
-            await asyncio.sleep(2)
-
-            # Stop the stage event coordinator
-            from adare.backend.events.coordinator import stop_stage_coordinator
-
-            stop_stage_coordinator()
-            log.info("Stage event coordinator stopped")
+            # The summary below reads the event rows: write (and show) every queued event first
+            await asyncio.to_thread(stop_event_listeners, experiment_run_context.experiment_run_ulid)
 
             # Log enhanced experiment summary before stopping console
             # Get execution results and calculate overall statistics
             execution_result = getattr(experiment_run_context, 'execution_result', None)
 
-            # Calculate total duration (shared by both branches)
+            # Calculate total duration
             total_duration = None
             if hasattr(experiment_run_context, 'timestamp_start'):
                 total_duration = (datetime.now(UTC) - experiment_run_context.timestamp_start).total_seconds()
@@ -723,72 +643,37 @@ async def experiment_run(
             # The event rows are also what an auditor would query.
             tally = await _recompute_run_tally(experiment_run_context)
 
-            if tally is not None and tally.has_executions:
-                flow_console.log_experiment_summary(
-                    ulid=experiment_run_context.experiment_run_ulid,
-                    success=bool(getattr(execution_result, 'success', False)) and tally.all_passed,
-                    total_actions=tally.total_actions,
-                    successful_actions=tally.successful_actions,
-                    failed_actions=tally.failed_actions,
-                    total_tests=tally.total_tests,
-                    successful_tests=tally.successful_tests,
-                    failed_tests=tally.failed_tests,
-                    duration=total_duration,
-                    was_interrupted=user_interrupt_event.is_set(),
-                    breakdown=tally,
-                    postsetup_warnings=experiment_run_context.postsetup_warnings,
-                )
-            elif execution_result:
-                flow_console.log_experiment_summary(
-                    ulid=experiment_run_context.experiment_run_ulid,
-                    success=execution_result.success,
-                    total_actions=execution_result.total_actions,
-                    successful_actions=execution_result.successful_actions,
-                    failed_actions=execution_result.failed_actions,
-                    total_tests=execution_result.total_tests,
-                    successful_tests=execution_result.successful_tests,
-                    failed_tests=execution_result.failed_tests,
-                    duration=total_duration,
-                    postsetup_warnings=experiment_run_context.postsetup_warnings,
-                )
-            else:
-                flow_console.log_experiment_summary(
-                    ulid=experiment_run_context.experiment_run_ulid,
-                    success=False,
-                    total_actions=0,
-                    successful_actions=0,
-                    failed_actions=0,
-                    total_tests=0,
-                    successful_tests=0,
-                    failed_tests=0,
-                    duration=total_duration,
-                    was_interrupted=user_interrupt_event.is_set(),
-                )
+            flow_console.log_experiment_summary(
+                ulid=experiment_run_context.experiment_run_ulid,
+                duration=total_duration,
+                was_interrupted=user_interrupt_event.is_set(),
+                postsetup_warnings=experiment_run_context.postsetup_warnings,
+                **summary_arguments(tally, execution_result),
+            )
 
             if test:
                 # Test mode: this run is kept; older test runs beyond ADARE_TEST_RUNS_KEEP are removed below
                 log.info(
                     f"Test mode run {experiment_run_context.experiment_run_ulid} completed and preserved for analysis"
                 )
-            # Give the flow console time to display the summary before stopping
-            await asyncio.sleep(3)
-
             # Print debug flow messages before stopping console
             # flow_console.print_debug_flow_messages()
             flow_console.stop()
             flow_console.print_final_output()  # Flush all messages to terminal for review
+            release_flow_console(experiment_run_context.experiment_run_ulid)
         except Exception as e:
             # Intentionally broad: shutdown must not crash — any failure here
             # is logged and swallowed so the experiment still exits cleanly.
             log.error(f"Error during shutdown: {e}", exc_info=True)
-            # Ensure coordinator is stopped even if cleanup fails
+            # Ensure the listeners and the console are stopped even if cleanup fails: the
+            # console thread would keep the process alive
             try:
-                from adare.backend.events.coordinator import stop_stage_coordinator
-
-                stop_stage_coordinator()
+                stop_event_listeners(experiment_run_context.experiment_run_ulid)
+                flow_console.stop()
+                release_flow_console(experiment_run_context.experiment_run_ulid)
             except Exception as cleanup_error:
                 # Intentionally broad: last-resort cleanup must not raise.
-                log.error(f"Error stopping stage coordinator during error cleanup: {cleanup_error}", exc_info=True)
+                log.error(f"Error stopping listeners and console during error cleanup: {cleanup_error}", exc_info=True)
 
         # Un-register our signal handlers. Necessary because experiment_run() is
         # NOT only a CLI entry point: batch_runner.py and the webapi service layer
@@ -932,38 +817,3 @@ def run_status(was_interrupted: bool, was_successful: bool, verdict: dict | None
 INCONCLUSIVE_MESSAGE = (
     'Negative result unproven: an earlier action or control gave no proof of the act (see the test details)'
 )
-
-
-def experiment_test(project_path: Path, experiment_name: str, environment_name: str):
-    """Test an experiment: a fake (test-mode) run without integrity checks.
-
-    For iterative playbook development. The run is recorded as a fake run and its
-    folder kept for analysis. Afterwards older test runs of the experiment on this
-    environment are pruned so that only the ``ADARE_TEST_RUNS_KEEP`` (default 10)
-    newest remain, this run included, at most 5 per run (see
-    :func:`~adare.backend.experiment.run_prune.retain_test_runs`); the newest
-    successful run, runs still in progress, dev sessions' runs and runs started less
-    than an hour ago are never removed. ``adare runs prune --fake`` removes the rest
-    by hand.
-
-    Args:
-        project_path: Path to the project directory
-        experiment_name: Name of the experiment to test
-        environment_name: Name of the environment to use
-    """
-
-    log.info(f'Starting experiment test: {experiment_name} in environment {environment_name}')
-
-    # Run experiment in test mode (a fake run; older ones beyond ADARE_TEST_RUNS_KEEP are pruned)
-    asyncio.run(
-        experiment_run(
-            project_path=project_path,
-            experiment_name=experiment_name,
-            environment_name=environment_name,
-            disable_printing=False,  # Show output for development feedback
-            test=True,  # A fake run; triggers test-run retention at the end
-            debug_screenshots=True,  # Enable debug screenshots for development
-            preserve_snapshot=False,  # Don't preserve snapshots in test mode
-            runlog=True,  # Save logs for test runs to aid debugging
-        )
-    )

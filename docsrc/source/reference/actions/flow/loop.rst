@@ -89,7 +89,9 @@ Notes
 -----
 
 - Exactly one of ``times`` or ``items`` must be specified
-- Variables created in loop iterations persist to parent scope
+- Variables set in a loop keep their last value after it; ``index``, ``total`` and the
+  item variable exist only inside the loop
+- ``stop`` inside a loop ends the whole playbook, not only the loop
 - Use ``continue`` action to skip remaining actions in current iteration
 - A failing action or test stops the loop at that iteration; the run summary reports
   how many iterations completed

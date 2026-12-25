@@ -16,8 +16,6 @@ from .event import EventDbApi
 from .experiment import ExperimentApi
 from .project import ProjectDbApi
 from .stage import StageDbApi
-from .sync_metadata import SyncMetadataApi
-from .tag import TagApi
 from .testfunction import TestfunctionDbApi
 from .usersession import UserSessionApi
 
@@ -27,8 +25,6 @@ if TYPE_CHECKING:
 __all__ = [
     # Enhanced APIs
     'EnhancedDatabaseApi',
-    'SyncMetadataApi',
-    'TagApi',
     # Existing APIs
     'ProjectDbApi',
     'EnvironmentDbApi',

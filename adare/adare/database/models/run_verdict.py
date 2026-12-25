@@ -9,16 +9,26 @@ from collections.abc import Iterable
 
 from adarelib.constants import StatusEnum
 
+# What makes two test rows the same test: the name and the global testfunction id. Not the
+# row id: a reload with other parameters gives a test a new row, and the runs from before
+# must not lose the test they did run.
+TestKey = tuple[str, str]
+
+
+def test_key(test) -> TestKey | None:
+    """Key of an ``AbstractTest`` row; None for an event without one."""
+    return (test.name, test.testfunction_id) if test is not None else None
+
 
 def compute_result_status(
-    tests: Iterable[tuple[bool | None, str | None, str | None]], expected_test_ids: Iterable[str]
+    tests: Iterable[tuple[bool | None, TestKey | None, str | None]], expected_tests: Iterable[TestKey]
 ) -> StatusEnum:
     """Verdict of a run whose experiment exists.
 
     Args:
-        tests: One ``(success, abstract_test_id, result_status_id)`` per test event of the run;
+        tests: One ``(success, key of the test, result_status_id)`` per test event of the run;
             ``result_status_id`` is None for a test without a stored result.
-        expected_test_ids: Ids of the abstract tests the experiment declares.
+        expected_tests: Keys of the tests the experiment declares.
     """
     tests = list(tests)
     # Precedence: FAILED > INCONCLUSIVE > TEST_MISSING > WARNING > SUCCESS.
@@ -27,7 +37,7 @@ def compute_result_status(
     # test: an absence that could not be proven is the more important thing to report.
     saw_warning = False
     saw_inconclusive = False
-    for success, _abstract_test_id, status_id in tests:
+    for success, _key, status_id in tests:
         if success is False:
             return StatusEnum.FAILED
         if status_id is not None:
@@ -42,8 +52,8 @@ def compute_result_status(
     if saw_inconclusive:
         return StatusEnum.INCONCLUSIVE
 
-    ran = {abstract_test_id for _success, abstract_test_id, _status_id in tests}
-    if any(test_id not in ran for test_id in expected_test_ids):
+    ran = {key for _success, key, _status_id in tests}
+    if any(key not in ran for key in expected_tests):
         return StatusEnum.TEST_MISSING
 
     # All tests passed; surface WARNING distinctly (still a passing verdict).

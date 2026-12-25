@@ -1,3 +1,6 @@
+import re
+
+
 def get_windows_by_search_string(search_string: str):
     raise NotImplementedError("Windows GUI automation not implemented")
 
@@ -69,8 +72,9 @@ def get_installed_programs():
 
     try:
         # Query registry for installed programs
-        reg_cmd = r'reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" /s /f "DisplayName" /t REG_SZ'
-        result = subprocess.run(reg_cmd, capture_output=True, text=True, shell=True, timeout=60)
+        # All values: with /f, reg prints only the matching ones, so the versions would be missing.
+        reg_cmd = r'reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" /s'
+        result = subprocess.run(reg_cmd, capture_output=True, encoding='oem', errors='replace', shell=True, timeout=60)
 
         if result.returncode == 0:
             programs = _parse_registry_programs(result.stdout)
@@ -186,6 +190,11 @@ def _parse_systeminfo(output):
     return info
 
 
+# `reg query` prints a value as "    <name>    <type>    <data>".
+_PROGRAM_FIELDS = {'DisplayName': 'name', 'DisplayVersion': 'version'}
+_REGISTRY_VALUE = re.compile(r'(?P<name>DisplayName|DisplayVersion)\s+REG_(?:EXPAND_)?SZ\s+(?P<data>.+)')
+
+
 def _parse_registry_programs(output):
     """Parse Windows registry output for installed programs."""
     programs = []
@@ -201,19 +210,8 @@ def _parse_registry_programs(output):
                 programs.append(current_program)
             current_program = {}
 
-        elif 'DisplayName' in line and 'REG_SZ' in line:
-            # Extract program name
-            parts = line.split('REG_SZ')
-            if len(parts) > 1:
-                name = parts[1].strip()
-                current_program['name'] = name
-
-        elif 'DisplayVersion' in line and 'REG_SZ' in line:
-            # Extract version
-            parts = line.split('REG_SZ')
-            if len(parts) > 1:
-                version = parts[1].strip()
-                current_program['version'] = version
+        elif value := _REGISTRY_VALUE.match(line):
+            current_program[_PROGRAM_FIELDS[value['name']]] = value['data']
 
     # Don't forget the last program
     if current_program.get('name'):

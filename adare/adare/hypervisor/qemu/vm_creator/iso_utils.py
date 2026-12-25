@@ -201,55 +201,6 @@ def create_seed_iso(autoinstall_dir: Path, output_path: Path, *, label: str = 'c
     return output_path
 
 
-def create_cidata_iso(autoinstall_dir: Path, output_path: Path) -> Path:
-    """Create a 'cidata'-labeled seed ISO (cloud-init NoCloud).
-
-    Thin wrapper around :func:`create_seed_iso` for callers that specifically
-    want the historical Subiquity / cloud-init layout.
-    """
-    return create_seed_iso(autoinstall_dir, output_path, label='cidata')
-
-
-def create_autounattend_iso(xml_content: bytes, output_path: Path) -> Path:
-    """Create a small ISO9660 image containing Autounattend.xml.
-
-    Used on ARM64 where there's no floppy controller. Windows Setup searches
-    optical media (CD-ROM) for Autounattend.xml, so we attach this ISO as
-    a USB cdrom device.
-
-    Args:
-        xml_content: UTF-8 encoded Autounattend.xml content
-        output_path: Where to write the ISO file
-
-    Returns:
-        Path to the created ISO
-    """
-    import io
-
-    import pycdlib
-
-    iso = pycdlib.PyCdlib()
-    iso.new(
-        interchange_level=3,
-        sys_ident='LINUX',
-        vol_ident='AAINSTALL',
-        joliet=3,
-        rock_ridge='1.09',
-    )
-    iso.add_fp(
-        fp=io.BytesIO(xml_content),
-        length=len(xml_content),
-        iso_path='/AUTOUNATTEND.XML;1',
-        joliet_path='/Autounattend.xml',
-        rr_name='Autounattend.xml',
-    )
-    iso.write(str(output_path))
-    iso.close()
-
-    log.info(f'Created Autounattend ISO: {output_path} ({output_path.stat().st_size} bytes)')
-    return output_path
-
-
 def create_tools_iso(xml_content: bytes, virtio_iso_path: Path, output_path: Path) -> Path:
     """Create a combined ISO containing Autounattend.xml and virtio-win guest tools.
 
@@ -281,60 +232,11 @@ def create_tools_iso(xml_content: bytes, virtio_iso_path: Path, output_path: Pat
         # Guest tools exe bundling disabled - causes Windows Setup crash on ARM64
         # (likely ISO size/format issue with hdiutil). Guest tools installed
         # separately after first boot instead.
-        # _extract_guest_tools_exe(virtio_iso_path, tools_dir)
 
         _build_tools_iso(tools_dir, output_path)
 
     log.info(f'Created tools ISO: {output_path} ({output_path.stat().st_size} bytes)')
     return output_path
-
-
-def _extract_guest_tools_exe(virtio_iso_path: Path, output_dir: Path) -> None:
-    """Extract virtio-win-guest-tools.exe from the virtio-win ISO.
-
-    Tries Joliet, Rock Ridge, then scans ISO9660 root directory.
-    """
-    import pycdlib
-    from pycdlib.pycdlibexception import PyCdlibException
-
-    exe_name = 'virtio-win-guest-tools.exe'
-    output_file = output_dir / exe_name
-
-    iso = pycdlib.PyCdlib()
-    try:
-        iso.open(str(virtio_iso_path))
-    except PyCdlibException as e:
-        raise ISOExtractionError(str(virtio_iso_path), f'Failed to open: {e}') from e
-
-    try:
-        # Try direct paths: Joliet, Rock Ridge
-        for mode, path in [
-            ('joliet_path', f'/{exe_name}'),
-            ('rr_path', f'/{exe_name}'),
-        ]:
-            try:
-                with open(output_file, 'wb') as f:
-                    iso.get_file_from_iso_fp(f, **{mode: path})
-                log.info(f'Extracted {exe_name} using {mode}')
-                return
-            except PyCdlibException:
-                continue
-
-        # Fallback: scan ISO9660 root directory for the exe
-        # (virtio-win ISO may lack Joliet; ISO9660 names are mangled)
-        for child in iso.list_children(iso_path='/'):
-            ident = child.file_identifier().decode('ascii', errors='replace')
-            if ident in ('.', '..'):
-                continue
-            if 'VIRTIO' in ident.upper() and ident.upper().endswith('.EXE;1'):
-                with open(output_file, 'wb') as f:
-                    iso.get_file_from_iso_fp(f, iso_path=f'/{ident}')
-                log.info(f'Extracted {ident} as {exe_name} (ISO9660 scan)')
-                return
-
-        raise ISOExtractionError(str(virtio_iso_path), f'{exe_name} not found in virtio-win ISO')
-    finally:
-        iso.close()
 
 
 def extract_virtio_driver(virtio_iso_path: Path, driver_dir: str) -> dict[str, bytes]:

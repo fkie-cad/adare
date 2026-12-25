@@ -427,35 +427,6 @@ class EnhancedDatabaseApi:
 
     @validate_input
     @handle_db_errors
-    def update_entity(self, entity: T, **kwargs) -> T:
-        """
-        Update entity attributes.
-
-        Args:
-            entity: Entity instance to update
-            **kwargs: Attributes to update
-
-        Returns:
-            Updated entity instance
-
-        Raises:
-            ValidationError: If input validation fails
-            DatabaseError: If database operation fails
-        """
-        if not self._session:
-            raise DatabaseError(log, "No active session")
-
-        for key, value in kwargs.items():
-            if hasattr(entity, key):
-                setattr(entity, key, value)
-            else:
-                log.warning(f"Ignoring unknown attribute {key} for {type(entity).__name__}")
-
-        self._session.flush()
-        return entity
-
-    @validate_input
-    @handle_db_errors
     def delete_entity(self, entity: T) -> None:
         """
         Delete entity from database.

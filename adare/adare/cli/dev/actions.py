@@ -123,23 +123,6 @@ def parse_indices_with_bounds(indices_str: str, total_actions: int) -> list[int]
     return sorted(list(indices))
 
 
-def _parse_indices(indices_str: str | None, total_actions: int) -> list[int] | None:
-    """
-    CLI wrapper for parse_indices_with_bounds.
-    Returns None if indices_str is None, exits on error.
-    """
-    if not indices_str:
-        return None
-
-    try:
-        return parse_indices_with_bounds(indices_str, total_actions)
-    except ValueError as e:
-        print_error_message(
-            title="Invalid indices format", next_steps=[str(e), "Use format like '1-3', 'S-5', '7,23-E', or 'S-E'"]
-        )
-        exit(1)
-
-
 def exec_dev_playbook(arguments):
     """Execute a playbook with flow console UI."""
     import ulid

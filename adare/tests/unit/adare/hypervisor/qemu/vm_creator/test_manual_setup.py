@@ -46,7 +46,7 @@ class TestMakeManualInstallReady:
     def boot(self):
         with (
             patch('adare.hypervisor.qemu.vm_creator.interactive.build_post_install_qemu_cmd', return_value=['qemu']),
-            patch(f'{MOD}.subprocess.Popen') as popen,
+            patch(f'{MOD}.start_qemu') as popen,
             patch(f'{MOD}.console') as console,
         ):
             self.console = console

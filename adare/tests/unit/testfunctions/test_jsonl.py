@@ -3,6 +3,7 @@
 import pytest
 import sys
 import json
+import tracemalloc
 from pathlib import Path
 
 pytestmark = pytest.mark.unit
@@ -82,6 +83,61 @@ def create_jsonl_file(tmp_path):
 
 class TestLineMatches:
     """Tests for LineMatches testfunction."""
+
+    @staticmethod
+    def _run(jsonl_file, mode, **conditions):
+        parameter = LineMatchesParameter(dst=str(jsonl_file), conditions=conditions, wildcard_mode=mode)
+        return LineMatches(name="test", parameter=parameter).test()
+
+    def test_messages_list_the_first_lines_of_many(self, create_jsonl_file):
+        """Exact messages with more matches and mismatches than are listed."""
+        records = [{"type": "no", "n": n} for n in range(5)] + ["", "broken {"] + [{"type": "yes", "n": 1}] * 6
+        jsonl_file = create_jsonl_file("test.jsonl", records)
+        mismatches = [
+            '  Line 1: failed [\'type (expected "yes", got "no")\']',
+            '  Line 2: failed [\'type (expected "yes", got "no")\']',
+            '  Line 3: failed [\'type (expected "yes", got "no")\']',
+        ]
+
+        found = self._run(jsonl_file, "any", type="yes")
+        assert_test_success(found)
+        assert found.details == [
+            'Found 6 matching line(s) out of 13 total lines (mode: any)',
+            'First matching line: 8',
+            'Additional matches on lines: [9, 10, 11]',
+        ]
+
+        partly = self._run(jsonl_file, "all", type="yes")
+        assert_test_failed(partly)
+        assert partly.details == [
+            'Only 6/11 lines matched (mode: all)',
+            "Conditions: {'type': 'yes'}",
+            'Sample non-matching lines:',
+            *mismatches,
+        ]
+
+        none = self._run(jsonl_file, "any", type="maybe", missing=1)
+        assert_test_failed(none)
+        assert none.details[:4] == [
+            'No lines matched all conditions (mode: any)',
+            'Analyzed 13 lines',
+            "Conditions: {'type': 'maybe', 'missing': 1}",
+            'Sample non-matching lines:',
+        ]
+        assert len(none.details) == 7
+        assert all("'missing (not found)'" in line for line in none.details[4:])  # every unmet condition is named
+
+    @pytest.mark.parametrize("expected", ["yes", "no"])
+    def test_memory_does_not_grow_with_the_file(self, create_jsonl_file, expected):
+        """Logs of several GB are checked inside the guest: records must not be kept."""
+        jsonl_file = create_jsonl_file("big.jsonl", [{"type": "yes", "text": "x" * 2000}] * 3000)
+        tracemalloc.start()
+        try:
+            self._run(jsonl_file, "any", type=expected)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < jsonl_file.stat().st_size / 4
 
     def test_line_matches_any_mode_success(self, create_jsonl_file):
         """Test successful match in 'any' mode."""

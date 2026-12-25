@@ -18,76 +18,7 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class PortForwardingRule(BasePortForwardingRule):
-    """
-    QEMU port forwarding rule with QEMU-specific format conversion.
-    """
-
-    def to_qemu_hostfwd(self) -> str:
-        """
-        Convert to QEMU hostfwd format for user networking.
-
-        Returns:
-            String in QEMU format: "tcp::host_port-guest_ip:guest_port" or "udp::host_port-guest_ip:guest_port"
-
-        Example:
-            "tcp::2222-:22" forwards host port 2222 to guest port 22
-        """
-        guest_ip_str = f"{self.guest_ip}:" if self.guest_ip else ":"
-        host_ip_str = f"{self.host_ip}:" if self.host_ip else ":"
-        return f"{self.protocol}:{host_ip_str}{self.host_port}-{guest_ip_str}{self.guest_port}"
-
-    @classmethod
-    def from_qemu_hostfwd(cls, hostfwd_string: str, name: str = "") -> 'PortForwardingRule':
-        """
-        Create PortForwardingRule from QEMU hostfwd format.
-
-        Args:
-            hostfwd_string: String in format "tcp::host_port-guest_ip:guest_port"
-            name: Optional name for the rule
-
-        Returns:
-            PortForwardingRule instance
-
-        Raises:
-            ValueError: If format is invalid
-        """
-        try:
-            # Parse format: protocol:host_ip:host_port-guest_ip:guest_port
-            protocol, rest = hostfwd_string.split(':', 1)
-            host_part, guest_part = rest.split('-', 1)
-
-            # Parse host part (may be ":port" or "ip:port")
-            host_parts = host_part.split(':')
-            if len(host_parts) == 1:
-                host_ip = ""
-                host_port = int(host_parts[0])
-            elif len(host_parts) == 2:
-                host_ip = host_parts[0]
-                host_port = int(host_parts[1])
-            else:
-                raise ValueError(f"Invalid host part: {host_part}")
-
-            # Parse guest part (may be ":port" or "ip:port")
-            guest_parts = guest_part.split(':')
-            if len(guest_parts) == 1:
-                guest_ip = ""
-                guest_port = int(guest_parts[0])
-            elif len(guest_parts) == 2:
-                guest_ip = guest_parts[0]
-                guest_port = int(guest_parts[1])
-            else:
-                raise ValueError(f"Invalid guest part: {guest_part}")
-
-            return cls(
-                name=name or f"{protocol}_{guest_port}",
-                protocol=protocol,
-                host_ip=host_ip,
-                host_port=host_port,
-                guest_ip=guest_ip,
-                guest_port=guest_port,
-            )
-        except (ValueError, IndexError) as e:
-            raise ValueError(f"Invalid QEMU hostfwd format '{hostfwd_string}': {e}") from e
+    """QEMU port forwarding rule."""
 
 
 # SharedFolderConfig and CommandResult can use base implementations directly

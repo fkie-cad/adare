@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from typing import Literal
 
 import attrs
-import cattrs
 import ulid
 
 from adarelib.constants import TIMESTAMP_FORMAT, StatusEnum
@@ -101,16 +100,3 @@ class ErrorEvent(Event):
     status: int = StatusEnum.NONE
     error: str = ''
     error_msg: str = ''
-
-
-# EventSystemData removed - was unused dead code
-
-
-def transform_data_to_event(data: dict) -> Event:
-    """Legacy function - only supports basic event types for backward compatibility."""
-    supported_events = {'test': TestEvent, 'error': ErrorEvent}
-    if data['category'] in supported_events:
-        event_class = supported_events[data['category']]
-        return cattrs.structure(data, event_class)
-    log.warning(f'Legacy event category {data["category"]} not supported - use new ActionEvent system')
-    raise ValueError(f'Legacy event category {data["category"]} not supported')

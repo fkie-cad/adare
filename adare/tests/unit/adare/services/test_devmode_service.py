@@ -1,36 +1,14 @@
 """Tests for DevModeService — development mode session operations."""
 
-import sys
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from adare.services.devmode import DevModeService
+
 pytestmark = pytest.mark.unit
-
-
-# Pre-mock heavy database/backend modules so the devmode_service module can import cleanly.
-_mocked_modules = {}
-for _mod_name in [
-    "adare.database.api.devmode",
-    "adare.database.models.devcheckpoint",
-    "adare.database.models.devsession",
-    "adare.database.models.global_models",
-    "adare.backend.devmode.manager",
-    "adare.backend.devmode.session",
-]:
-    if _mod_name not in sys.modules:
-        _mocked_modules[_mod_name] = MagicMock()
-        sys.modules[_mod_name] = _mocked_modules[_mod_name]
-
-from adare.services.devmode import DevModeService  # noqa: E402
-
-# The service module keeps the mocks it imported; drop them from sys.modules so
-# later test modules (collected after this one) import the real database modules.
-for _mod_name, _mock in _mocked_modules.items():
-    if sys.modules.get(_mod_name) is _mock:
-        del sys.modules[_mod_name]
 
 
 @pytest.fixture

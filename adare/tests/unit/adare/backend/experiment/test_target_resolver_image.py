@@ -45,7 +45,7 @@ def _resolver(tmp_path, monkeypatch, find_icon_result, *, size=(20, 10), floor=0
     img_dir = tmp_path / "img"
     img_dir.mkdir()
     Image.new("RGB", size, (255, 0, 0)).save(img_dir / "btn.png")
-    monkeypatch.setattr(tr, "Client", _fake_client(find_icon_result))
+    monkeypatch.setattr("fastmcp.Client", _fake_client(find_icon_result))
     return tr.MCPTargetResolver(tmp_path, confidence_floor=floor)
 
 

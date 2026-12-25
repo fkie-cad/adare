@@ -10,13 +10,13 @@ import json
 import logging
 import math
 import re
+import sys
 from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import attrs
-import numpy as np
 import yaml
 from rich.console import Console
 from rich.errors import MarkupError
@@ -56,6 +56,12 @@ class RawText(str):
     """
 
 
+def _is_numpy_scalar(data: Any) -> bool:
+    """Whether ``data`` is a numpy scalar, without importing numpy: if it is one, numpy is loaded."""
+    numpy = sys.modules.get('numpy')
+    return numpy is not None and isinstance(data, numpy.generic)
+
+
 class StructuredOutputFormatter:
     """
     Handles data preparation and serialization for structured formats (JSON/YAML).
@@ -73,7 +79,7 @@ class StructuredOutputFormatter:
         """
         if data is None:
             return None
-        if isinstance(data, (np.generic, Enum, str, int, float, bool, datetime, timedelta, Path)):
+        if _is_numpy_scalar(data) or isinstance(data, (Enum, str, int, float, bool, datetime, timedelta, Path)):
             return self._prepare_scalar(data)
         if hasattr(data, '__attrs_attrs__'):
             # Handle attrs/dataclass objects
@@ -96,7 +102,7 @@ class StructuredOutputFormatter:
 
     def _prepare_scalar(self, data: Any) -> Any:
         """Normalize one scalar value to its JSON form."""
-        if isinstance(data, np.generic):
+        if _is_numpy_scalar(data):
             # numpy scalars from DataFrame-backed views: a numpy bool used to fall
             # through to str() and serialize as "True" instead of true.
             return self.prepare_data(data.item())

@@ -2,7 +2,6 @@
 VirtualBox API utility functions.
 """
 
-import hashlib
 import logging
 import subprocess
 
@@ -34,16 +33,3 @@ def run_subprocess(cmd, *, check=True, capture_output=True, text=True, log_prefi
         if capture_output and e.stderr:
             log.error(f"{log_prefix}Partial stderr: {e.stderr[:500]}")
         raise
-
-
-def read_file_hash(path, hash_algo="sha256"):
-    """Read a file and return its hash."""
-    try:
-        with open(path, 'rb') as f:
-            file_hash = hashlib.new(hash_algo)
-            for chunk in iter(lambda: f.read(4096), b""):
-                file_hash.update(chunk)
-            return file_hash.hexdigest()
-    except Exception as e:
-        log.error(f"Error reading file hash for {path}: {e}")
-        return None

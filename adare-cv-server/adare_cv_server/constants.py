@@ -41,7 +41,6 @@ class CVConstants:
     SVG_SMALL_ICON_THRESHOLD = 100  # Icons smaller than this are upscaled
     SVG_UPSCALE_FACTOR = 4  # Upscale small icons by this factor
     SVG_BACKGROUND_COLOR = None  # Transparent background (enables trimming)
-    SVG_COMPOSITE_BACKGROUND = None  # Preserve alpha for masked matching (disabled compositing)
     SVG_TRIM_TRANSPARENT_PIXELS = True  # Trim transparent padding from SVG icons
 
     # Clustering thresholds
@@ -61,7 +60,6 @@ class CVConstants:
     MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_RATIO = 0.10  # 10% of total pixels must be opaque (adaptive)
     MULTISCALE_TEMPLATE_MIN_STD_DEV = 10.0  # Minimum standard deviation for texture detection (replaces variance check)
     MULTISCALE_TEMPLATE_MIN_MASK_OPAQUE_RATIO_DEGENERATE = 0.05  # Reject masks <5% opaque (safety net)
-    MULTISCALE_TEMPLATE_ALLOW_PARTIAL_INF_NAN = True  # Use np.isfinite to handle partial inf/nan in result matrix
     # MULTISCALE_TEMPLATE_MIN_MASK_VARIANCE = 0.5  # DEPRECATED: Use MIN_STD_DEV instead (mathematically incorrect normalization)
 
     # Laplacian Variance Gatekeeper (Stage 2: ORB Suitability)
@@ -80,6 +78,11 @@ class CVConstants:
     CANNY_EDGE_SCALE_STEP_COARSE = 0.5  # Steps above 1.0x: 1.5, 2.0, ..., 10.0
     CANNY_EDGE_MIN_ICON_SIZE = 14  # Minimum 15x15 pixels (edges need more pixels than intensity matching)
 
+    # Threads
+    SCALE_SEARCH_THREADS = 4  # Threads per multi-scale search (ADARE_CV_THREADS); speed only, not results
+    MAX_THREADS = 8  # Busy matching threads of the whole server (ADARE_CV_MAX_THREADS); speed only, not results
+    ICON_CACHE_SIZE = 64  # Results of the latest icon searches (icon, screenshot and parameters)
+
     # Non-Maximum Suppression (NMS) for Multi-Match Detection
     NMS_OVERLAP_THRESHOLD = 0.5  # IoU threshold for considering matches as duplicates
 
@@ -92,7 +95,6 @@ class CVConstants:
         'template': 0.80,  # Catch-all - relaxed threshold
     }
     SIFT_NORMALIZATION_THRESHOLD = 20.0  # 20+ matches = 1.0 confidence
-    ENABLE_AGGREGATION = True  # Feature toggle for multi-method aggregation
 
 
 # Debug Visualization
@@ -122,7 +124,6 @@ class OCRConstants:
 
     MAX_WORKERS = 1
     CSV_HEADER = "text,x,y,confidence"
-    DEBUG_CSV_HEADER = "operation,timestamp,screenshot_file,text,confidence,center_x,center_y,box_x1,box_y1,box_x2,box_y2,box_x3,box_y3,box_x4,box_y4"
 
     # PaddleOCR detection parameters
     # unclip_ratio: Controls how much the detection box is expanded.

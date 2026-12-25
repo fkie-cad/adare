@@ -33,14 +33,6 @@ log = logging.getLogger(__name__)
 class RunQueryMixin(_Host):
     """Mixin providing experiment run query methods."""
 
-    def get_experiment_runs(self, experiment_ulid: str) -> pd.DataFrame:
-        self._check_experiment_exists_by_ulid(experiment_ulid)
-        # execute query and return result as pandas dataframe excluding the id column
-        return pd.read_sql(
-            self._project_api._session.query(ExperimentRun).filter_by(experiment_id=experiment_ulid).statement,
-            self._project_api._session.bind,
-        ).map(str)
-
     def _enrich_run_data(self, data: pd.DataFrame) -> pd.DataFrame:
         # Use bulk loading to avoid N+1 queries
         run_ids = data['id'].tolist()
@@ -126,35 +118,6 @@ class RunQueryMixin(_Host):
         data['fake'] = data['object_run'].apply(lambda obj: getattr(obj, 'fake', False) if obj else False)
         # remove object_run column
         return data.drop(columns=['object_run', 'object_environment'])
-
-    def get_runs(
-        self,
-        experiment_ulid: str = None,
-        project_name: str = None,
-        environment_name: str = None,
-        experiment_name: str = None,
-    ) -> pd.DataFrame:
-        if experiment_ulid:
-            return self.get_experiment_runs(experiment_ulid)
-
-        if project_name:
-            self._check_project_exists(project_name)
-
-        query = self._project_api._session.query(ExperimentRun)
-        # Note: Project-based filtering removed since environments are now global
-        # and experiments are stored per-project
-
-        if environment_name:
-            query = query.filter(
-                ExperimentRun.experiment.has(Experiment.environments.any(Environment.name == environment_name))
-            )
-
-        if experiment_name:
-            query = query.filter(ExperimentRun.experiment.has(Experiment.name == experiment_name))
-
-        # execute query and return result as pandas dataframe excluding the id column
-        data = pd.read_sql(query.statement, self._project_api._session.bind).map(str)
-        return self._enrich_run_data(data)
 
     def get_run(self, run_ulid: str) -> pd.DataFrame:
         data = pd.read_sql(

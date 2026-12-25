@@ -34,6 +34,7 @@ from adare.hypervisor.qemu.vm_creator.iso_utils import (
 from adare.hypervisor.qemu.vm_creator.os_catalog import OsDefinition, SetupLevel
 from adare.hypervisor.qemu.vm_creator.progress import (
     QemuInstallTerminated,
+    start_qemu,
     terminate_qemu_on_exit,
     wait_for_qemu_exit,
 )
@@ -409,11 +410,7 @@ def _run_qemu_installation(
             f'giving up after {timeout_minutes} min)[/dim]'
         )
 
-        process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        process = start_qemu(cmd)
 
         label = f'{disk_path.stem} installation'
         try:

@@ -59,8 +59,8 @@ def _playbook_yaml(*commands: str, tests: bool = False) -> str:
     return text_
 
 
-@pytest.fixture
-def project(tmp_path):
+@pytest.fixture(name='project')
+def project_fixture(tmp_path):
     """A project with the experiment ``exp`` (actions a, b, c) loaded through ``experiment_load``."""
     db_file = tmp_path / 'global.db'
     root = tmp_path / 'project'
@@ -76,6 +76,8 @@ def project(tmp_path):
         patch.object(reference_manager, '_cache', {}),
         patch.object(reference_manager, '_cache_timestamps', {}),
         patch('adare.backend.experiment.commands.load.is_logged_in', return_value=False),
+        # Without testfunctions on disk a load does not look for them; another test may have put some there
+        patch('adare.config.configdirectory.STATE_DIR', tmp_path / 'state'),
     ):
         with EnvironmentDbApi() as db:
             db._session.add(Project(name='project', path=str(root)))

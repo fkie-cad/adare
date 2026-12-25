@@ -7,18 +7,19 @@ capabilities for the VM guest agent.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import importlib
 import json
 import logging
 import re
 import shutil
 import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    pass
+from typing import Any
 
 from adarelib.websocket.protocol import EventType
 
@@ -83,54 +84,101 @@ def not_found_messages(function_name: str, supported_tests: dict[str, Any]) -> l
     ]
 
 
+def _unpack_testfunctions(testfunctions_data: str) -> Path:
+    """Extract an uploaded archive into a new temporary directory; nothing is left behind if that fails."""
+    zip_data = base64.b64decode(testfunctions_data)
+    directory = Path(tempfile.mkdtemp(prefix="adare_testfunctions_"))
+    try:
+        zip_path = directory / "testfunctions.zip"
+        zip_path.write_bytes(zip_data)
+        shutil.unpack_archive(zip_path, directory)
+        zip_path.unlink()
+    except OSError:  # shutil.ReadError (not an archive) included
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return directory
+
+
 class TestToolsMixin:
     """Mixin providing test management tool methods."""
 
+    # Uploaded testfunctions, and the ones loaded from _loaded_dir. The lock makes a test wait for a
+    # load in progress (the one started by the upload) instead of loading a second time.
+    testfunctions_dir: Path | None = None
+    _testfunction_cache: dict[str, Any] | None = None
+    _loaded_dir: Path | None = None
+    _load_lock = threading.Lock()
+
     async def _upload_testfunctions(self, websocket, testfunctions_data: str):
-        """Upload testfunction files."""
+        """Replace the testfunctions by the uploaded ones and start loading them."""
         await self.send_event(websocket, EventType.LOG, {"message": "Uploading testfunctions"})
 
         try:
-            # Decode base64 data
-            zip_data = base64.b64decode(testfunctions_data)
+            new_dir = await asyncio.to_thread(_unpack_testfunctions, testfunctions_data)
+            previous_dir, self.testfunctions_dir = self.testfunctions_dir, new_dir
+            self._start_background_task(self._preload_testfunctions(previous_dir))
 
-            # Create temporary directory
-            self.testfunctions_dir = Path(tempfile.mkdtemp(prefix="adare_testfunctions_"))
-
-            # Write and extract zip
-            zip_path = self.testfunctions_dir / "testfunctions.zip"
-            with open(zip_path, 'wb') as f:
-                f.write(zip_data)
-
-            shutil.unpack_archive(zip_path, self.testfunctions_dir)
-            zip_path.unlink()
-
-            await self.send_event(
-                websocket, EventType.LOG, {"message": f"Testfunctions uploaded to {self.testfunctions_dir}"}
-            )
+            await self.send_event(websocket, EventType.LOG, {"message": f"Testfunctions uploaded to {new_dir}"})
 
             return {
                 "status": "success",
-                "message": f"Testfunctions uploaded to {self.testfunctions_dir}",
-                "path": str(self.testfunctions_dir),
+                "message": f"Testfunctions uploaded to {new_dir}",
+                "path": str(new_dir),
             }
 
         except binascii.Error as e:
             log.error(f"Invalid base64 data: {e}")
             await self.send_event(websocket, EventType.ERROR, {"message": f"Invalid base64 data: {e}"})
             return {"status": "error", "message": f"Invalid base64 data: {e}"}
-        except (OSError, FileNotFoundError) as e:
-            log.error(f"File operation failed: {e}")
-            await self.send_event(websocket, EventType.ERROR, {"message": f"File operation failed: {e}"})
-            return {"status": "error", "message": f"File operation failed: {e}"}
         except shutil.ReadError as e:
             log.error(f"Archive extraction failed: {e}")
             await self.send_event(websocket, EventType.ERROR, {"message": f"Archive extraction failed: {e}"})
             return {"status": "error", "message": f"Archive extraction failed: {e}"}
+        except OSError as e:
+            log.error(f"File operation failed: {e}")
+            await self.send_event(websocket, EventType.ERROR, {"message": f"File operation failed: {e}"})
+            return {"status": "error", "message": f"File operation failed: {e}"}
         except Exception as e:
             log.error(f"Unexpected upload error: {e}", exc_info=True)
             await self.send_event(websocket, EventType.ERROR, {"message": f"Upload failed: {e}"})
             return {"status": "error", "message": str(e)}
+
+    async def _preload_testfunctions(self, previous_dir: Path | None) -> None:
+        """Load the uploaded testfunctions now, so the first test does not spend its timeout on it."""
+        if previous_dir is not None:
+            await asyncio.to_thread(shutil.rmtree, previous_dir, ignore_errors=True)
+        try:
+            await asyncio.to_thread(self._load_testfunctions, ahead=True)
+        except (ImportError, OSError) as e:
+            log.warning(f"Could not load the testfunctions ahead of the first test, which will try again: {e}")
+
+    def _load_testfunctions(self, ahead: bool = False) -> dict[str, Any]:
+        """The uploaded collections, ``{collection: {name: class}}``; imported once per upload.
+
+        :param ahead: loading before a test needs it: an incomplete result is not kept, because the
+            missing dependency may still be installed before the first test
+        """
+        from adarelib.testset.testfunction import get_module_load_failures, import_basictest_subclasses
+
+        with self._load_lock:
+            directory = self.testfunctions_dir
+            if self._testfunction_cache is not None and self._loaded_dir == directory:
+                return self._testfunction_cache
+
+            start_time = time.monotonic()
+            importlib.invalidate_caches()  # packages installed since the last attempt
+            loaded = import_basictest_subclasses(directory=directory)
+            log.info(f"Loaded {len(loaded)} testfunction modules in {time.monotonic() - start_time:.2f}s")
+
+            # Go on: the tests that run may not need a failed module
+            failures = get_module_load_failures()
+            for failure in failures.values():
+                log.warning(f"Testfunction module not loaded: {failure.get_user_friendly_message()}")
+            if ahead and failures:
+                return loaded
+
+            self._testfunction_cache, self._loaded_dir = loaded, directory
+            return loaded
 
     async def _set_variables(self, websocket, variables: str):
         """Set variables for test execution."""
@@ -178,41 +226,10 @@ class TestToolsMixin:
 
             # Import test function class based on function name
             from adarelib.event.event import TestResult
-            from adarelib.testset.testfunction import get_testclass_from_testfunction, import_basictest_subclasses
+            from adarelib.testset.testfunction import get_testclass_from_testfunction
 
             try:
-                # Load testfunctions ONCE per server instance (cached after first test)
-                if self._testfunction_cache is None:
-                    log.info("Discovering testfunctions (first test execution)...")
-                    import time
-
-                    start_time = time.time()
-
-                    # Clear any previous load failures before importing
-                    from adarelib.testset.testfunction import clear_module_load_failures
-
-                    clear_module_load_failures()
-
-                    self._testfunction_cache = import_basictest_subclasses(directory=self.testfunctions_dir)
-
-                    elapsed = time.time() - start_time
-                    log.info(
-                        f"Loaded {len(self._testfunction_cache)} testfunction modules "
-                        f"in {elapsed:.2f}s (cached for subsequent tests)"
-                    )
-
-                    # Check if any modules failed to load
-                    from adarelib.testset.testfunction import get_module_load_failures
-
-                    load_failures = get_module_load_failures()
-
-                    if load_failures:
-                        log.warning(f"Some testfunction modules failed to load: {list(load_failures.keys())}")
-                        for name, failure in load_failures.items():
-                            log.warning(f"  - {failure.get_user_friendly_message()}")
-                        # Continue execution - the specific test might not need the failed module
-
-                supported_tests = self._testfunction_cache
+                supported_tests = self._load_testfunctions()
 
             except ModuleNotFoundError as e:
                 log.error(f"Critical error: Missing required module for testfunction loading: {e}", exc_info=True)
@@ -311,15 +328,13 @@ class TestToolsMixin:
 
     async def _run_test(self, websocket, test_name: str, resolved_test_data: dict):
         """Run a test with pre-resolved test data (variables already substituted)."""
-        from adarevm.testing.testset import TestsetExecutionError
-
         log.info(f"Running test: {test_name}")
         log.debug(f"Test '{test_name}' resolved_test_data: {resolved_test_data}")
         try:
             await self.send_event(websocket, EventType.TEST_START, {"test_name": test_name})
 
-            # Execute test with resolved data by creating temporary test instance
-            test_result = self._execute_resolved_test_data(resolved_test_data)
+            # In a worker thread: a slow or hung test must not keep the agent from answering other calls
+            test_result = await asyncio.to_thread(self._execute_resolved_test_data, resolved_test_data)
 
             # Use TestResultLogger to handle logging and formatting
             from adarevm.testing.result_logger import TestResultLogger
@@ -332,10 +347,6 @@ class TestToolsMixin:
 
             return {"status": "success", "message": f"Test '{test_name}' executed", "result": result_data}
 
-        except TestsetExecutionError as e:
-            log.error(f"Test execution error: {test_name}: {e}")
-            await self.send_event(websocket, EventType.TEST_FAILED, {"test_name": test_name, "error": str(e)})
-            return {"status": "error", "message": f"Test execution failed: {e}"}
         except Exception as e:
             log.error(f"Unexpected test error: {test_name}: {e}", exc_info=True)
             await self.send_event(websocket, EventType.TEST_FAILED, {"test_name": test_name, "error": str(e)})

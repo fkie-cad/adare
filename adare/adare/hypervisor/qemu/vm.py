@@ -33,7 +33,6 @@ from adare.hypervisor.exceptions import (
     VMAlreadyRunningException,
     VMStartException,
 )
-from adare.hypervisor.port_forward import qemu_hostfwd
 from adare.hypervisor.qemu.accel import native_accel
 from adare.hypervisor.qemu.libvirt_stderr_redirect import LibvirtStderrRedirect, get_experiment_log_file
 from adare.hypervisor.qemu.libvirt_undefine import (
@@ -42,7 +41,7 @@ from adare.hypervisor.qemu.libvirt_undefine import (
     undefine,
 )
 from adare.hypervisor.qemu.manager import QEMUManager
-from adare.hypervisor.qemu.mixins.commands import CommandExecutionMixin
+from adare.hypervisor.qemu.mixins.commands import CommandExecutionMixin, loggable_command
 from adare.hypervisor.qemu.mixins.configuration import ConfigurationMixin
 from adare.hypervisor.qemu.mixins.disk import DiskManagementMixin
 from adare.hypervisor.qemu.mixins.networking import NetworkingMixin
@@ -359,132 +358,6 @@ class QEMUVM(
         except libvirt.libvirtError as e:
             raise HypervisorException(f"Failed to define libvirt domain '{self.vm_name}': {e}") from e
 
-    def _build_qemu_command(self) -> list[str]:
-        """
-        Build QEMU command line for starting VM.
-
-        Supports both BIOS and UEFI boot modes. For UEFI, uses OVMF firmware
-        and q35 machine type for better compatibility with modern Windows VMs.
-
-        Returns:
-            List of command arguments
-        """
-        qemu_system_exe = self.executables.qemu_system
-
-        # Determine machine type (use q35 for UEFI if currently pc)
-        machine_type = self.machine
-        if self.config.boot_mode == 'uefi' and self.machine == 'pc':
-            machine_type = 'q35'
-
-        cmd = [
-            qemu_system_exe,
-            '-name',
-            self.vm_name,
-            '-machine',
-            f"{machine_type},accel={self.accel}",
-            '-cpu',
-            'host',
-            '-smp',
-            str(self.cpus),
-            '-m',
-            str(self.ram),
-        ]
-
-        # Add UEFI firmware if boot mode is uefi
-        if self.config.boot_mode == 'uefi':
-            from adare.hypervisor.qemu.firmware import create_nvram_for_vm, find_ovmf_firmware
-
-            ovmf_code, _ = find_ovmf_firmware(self.architecture)
-
-            # Create/get NVRAM for this VM
-            vm_config_dir = Path(self.config.disk_path).parent
-            nvram_path = create_nvram_for_vm(self.vm_name, vm_config_dir, architecture=self.architecture)
-
-            # Add OVMF firmware drives
-            cmd.extend(
-                [
-                    '-drive',
-                    f'if=pflash,format=raw,readonly=on,file={ovmf_code}',
-                    '-drive',
-                    f'if=pflash,format=raw,file={nvram_path}',
-                ]
-            )
-
-        # Add main disk — ARM64 uses NVMe (native Windows driver, matches install).
-        # x86_64 uses virtio (viostor loaded by Windows).
-        if self.architecture == 'aarch64':
-            cmd.extend(
-                [
-                    '-drive',
-                    f"file={self.config.disk_path},format={self.drive_format},if=none,id=hd0",
-                    '-device',
-                    'nvme,drive=hd0,serial=disk0',
-                ]
-            )
-        else:
-            cmd.extend(
-                [
-                    '-drive',
-                    f"file={self.config.disk_path},format={self.drive_format},if=virtio",
-                ]
-            )
-        cmd.extend(
-            [
-                # '-display', 'none',  # Headless
-                '-daemonize',  # Run as daemon
-                '-pidfile',
-                self.config.pid_file_path,
-            ]
-        )
-
-        # Always redirect QEMU debug/serial logs to /tmp to avoid permission issues
-        # (QEMU process user vs Experiment runner user)
-        # This is safer than relying on config checks or permission inheritance
-        if self.config.qemu_debug_log_path:
-            log_path = f"/tmp/adare_qemu_debug_{self.vm_name}.log"
-            cmd.extend(['-D', log_path])
-            cmd.extend(['-d', 'guest_errors,cpu_reset,unimp'])
-
-        # Add serial console redirect if configured
-        if self.config.serial_console_log_path:
-            serial_path = f"/tmp/adare_serial_{self.vm_name}.log"
-            cmd.extend(['-chardev', f'file,id=serial0,path={serial_path}', '-serial', 'chardev:serial0'])
-
-        # Add QMP monitor socket
-        cmd.extend(['-qmp', f"unix:{self.config.qmp_socket_path},server=on,wait=off"])
-
-        # Add QEMU Guest Agent socket
-        cmd.extend(
-            [
-                '-chardev',
-                f"socket,path={self.config.guest_agent_socket_path},server=on,wait=off,id=qga0",
-                '-device',
-                'virtio-serial',
-                '-device',
-                'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0',
-            ]
-        )
-
-        # Add network with port forwarding
-        netdev_args = "user,id=net0"
-
-        # Add port forwarding rules
-        for _name, rule in self.config.port_forwarding_rules.items():
-            hostfwd = qemu_hostfwd(
-                rule['protocol'],
-                rule['host_port'],
-                rule['guest_port'],
-                rule.get('host_ip', ''),
-                rule.get('guest_ip', ''),
-            )
-            netdev_args += f",hostfwd={hostfwd}"
-
-        cmd.extend(['-netdev', netdev_args])
-        cmd.extend(['-device', 'virtio-net-pci,netdev=net0'])
-
-        log.debug(f"QEMU command: {' '.join(cmd)}")
-        return cmd
-
     async def start(
         self,
         ctx_manager=None,
@@ -715,38 +588,41 @@ class QEMUVM(
             except libvirt.libvirtError as e:
                 log.warning(f"Could not check domain state: {e}")
 
-            # Stop the domain
-            try:
+            # Stop the domain. The redirect lock is a threading.Lock: hold it per libvirt call,
+            # never across the waits below, or anything else needing it freezes the event loop.
+            def quietly(libvirt_call):
                 with LibvirtStderrRedirect(log_file=log_file_path, suppress_console=True):
-                    if force:
-                        # Force stop (equivalent to virsh destroy)
-                        if not silent:
-                            log.debug(f"Force stopping VM '{self.vm_name}'")
-                        self._libvirt_domain.destroy()
-                    else:
-                        # Graceful shutdown (equivalent to virsh shutdown)
-                        if not silent:
-                            log.debug(f"Gracefully shutting down VM '{self.vm_name}'")
-                        self._libvirt_domain.shutdown()
+                    return libvirt_call()
 
-                        # Wait up to *timeout* seconds for the VM to stop, polling quickly at first
-                        deadline = time.monotonic() + timeout
-                        poll_delays = backoff_delays(initial=0.1, cap=1.0)
-                        while time.monotonic() < deadline:
-                            await asyncio.sleep(next(poll_delays))
-                            try:
-                                state, _ = self._libvirt_domain.state()
-                                if state == libvirt.VIR_DOMAIN_SHUTOFF:
-                                    if not silent:
-                                        log.debug(f"VM '{self.vm_name}' stopped gracefully")
-                                    return 0
-                            except libvirt.libvirtError:
-                                # Domain might have been destroyed
-                                break
+            try:
+                if force:
+                    # Force stop (equivalent to virsh destroy)
+                    if not silent:
+                        log.debug(f"Force stopping VM '{self.vm_name}'")
+                    quietly(self._libvirt_domain.destroy)
+                else:
+                    # Graceful shutdown (equivalent to virsh shutdown)
+                    if not silent:
+                        log.debug(f"Gracefully shutting down VM '{self.vm_name}'")
+                    quietly(self._libvirt_domain.shutdown)
 
-                        # Timeout - force stop
-                        log.warning("Graceful shutdown timed out, forcing stop")
-                        self._libvirt_domain.destroy()
+                    # Wait up to *timeout* seconds for the VM to stop, polling quickly at first
+                    deadline = time.monotonic() + timeout
+                    poll_delays = backoff_delays(initial=0.1, cap=1.0)
+                    while time.monotonic() < deadline:
+                        await asyncio.sleep(next(poll_delays))
+                        try:
+                            state, _ = quietly(self._libvirt_domain.state)
+                        except libvirt.libvirtError:
+                            break  # Domain might have been destroyed
+                        if state == libvirt.VIR_DOMAIN_SHUTOFF:
+                            if not silent:
+                                log.debug(f"VM '{self.vm_name}' stopped gracefully")
+                            return 0
+
+                    # Timeout - force stop
+                    log.warning("Graceful shutdown timed out, forcing stop")
+                    quietly(self._libvirt_domain.destroy)
 
                 if not silent:
                     log.debug(f"VM '{self.vm_name}' stopped")
@@ -786,6 +662,19 @@ class QEMUVM(
 
             if not silent:
                 log.debug(f"Destroying QEMU VM '{self.vm_name}'")
+
+            # CRITICAL SAFETY CHECK, before the domain is touched: only overlay disks ("-overlay-" or
+            # "-dev-" in the name) may be deleted. Base disks are immutable and kept for reuse.
+            disk_name = Path(self.config.disk_path).name
+            if os.path.exists(self.config.disk_path) and "-overlay-" not in disk_name and "-dev-" not in disk_name:
+                log.error(
+                    f"CRITICAL: Attempted to delete what appears to be a BASE disk: {self.config.disk_path}\n"
+                    f"This indicates a bug in session restoration or disk path tracking."
+                )
+                raise RuntimeError(
+                    f"Refusing to delete potential base disk: {disk_name}. "
+                    f"Only overlay disks (containing '-overlay-' or '-dev-') should be deleted."
+                )
 
             # Force stop regardless of reported state (ensure VM is truly stopped)
             try:
@@ -828,24 +717,6 @@ class QEMUVM(
             # Delete disk with retry logic (disk might be momentarily in use)
             disk_deleted = False
             if os.path.exists(self.config.disk_path):
-                disk_name = Path(self.config.disk_path).name
-
-                # CRITICAL SAFETY CHECK: Ensure we're deleting an overlay, not a base disk
-                # Base disks are immutable and should never be deleted
-                # Overlay disks have "-overlay-" or "-dev-" in their name
-                if "-overlay-" not in disk_name and "-dev-" not in disk_name:
-                    error_msg = (
-                        f"CRITICAL: Attempted to delete what appears to be a BASE disk: {self.config.disk_path}\n"
-                        f"Base disks should be preserved for reuse. Only overlay disks "
-                        f"(containing '-overlay-' or '-dev-') should be deleted.\n"
-                        f"This indicates a bug in session restoration or disk path tracking."
-                    )
-                    log.error(f"{error_msg}")
-                    raise RuntimeError(
-                        f"Refusing to delete potential base disk: {disk_name}. "
-                        f"Only overlay disks (containing '-overlay-' or '-dev-') should be deleted."
-                    )
-
                 # Try multiple times with small delay (disk might be in use momentarily)
                 for attempt in range(3):
                     try:
@@ -869,25 +740,18 @@ class QEMUVM(
 
                 # Clean up empty parent directory for overlay disk artifacts
                 if disk_deleted:
-                    disk_path = Path(self.config.disk_path)
-                    disk_name = disk_path.name
-
-                    # Safety check: only clean up artifact dirs for overlay/dev disks
-                    if "-overlay-" in disk_name or "-dev-" in disk_name:
-                        artifact_dir = disk_path.parent / disk_path.stem
-                        try:
-                            if artifact_dir.exists() and artifact_dir.is_dir():
-                                # Check if directory is empty
-                                if not any(artifact_dir.iterdir()):
-                                    artifact_dir.rmdir()
-                                    if not silent:
-                                        log.info(f"Removed empty artifact directory: {artifact_dir}")
-                                else:
-                                    if not silent:
-                                        log.debug(f"Artifact directory not empty, preserving: {artifact_dir}")
-                        except OSError as e:
-                            # Non-critical error, log and continue
-                            log.debug(f"Failed to remove artifact directory: {e}")
+                    artifact_dir = Path(self.config.disk_path).with_suffix('')
+                    try:
+                        if artifact_dir.is_dir():
+                            if not any(artifact_dir.iterdir()):
+                                artifact_dir.rmdir()
+                                if not silent:
+                                    log.info(f"Removed empty artifact directory: {artifact_dir}")
+                            elif not silent:
+                                log.debug(f"Artifact directory not empty, preserving: {artifact_dir}")
+                    except OSError as e:
+                        # Non-critical error, log and continue
+                        log.debug(f"Failed to remove artifact directory: {e}")
             elif not silent:
                 log.debug(f"Disk does not exist: {self.config.disk_path}")
 
@@ -1037,7 +901,7 @@ class QEMUVM(
             CommandResult with returncode, stdout, stderr
         """
         if not silent:
-            log.debug(f"Executing command in VM '{self.vm_name}': {command}")
+            log.debug(f"Executing command in VM '{self.vm_name}': {loggable_command(command)}")
 
         returncode, stdout, stderr = await self._execute_guest_command_via_agent(
             command,
@@ -1351,7 +1215,7 @@ class QEMUVM(
             command = cmd_info['command']
             result = await self.run_command(command, silent=silent, stop_event=stop_event)
             if result.returncode != 0:
-                log.error(f"Queued command failed: {command}")
+                log.error(f"Queued command failed: {loggable_command(command)}")
 
         self._command_queue.clear()
 

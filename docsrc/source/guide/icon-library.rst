@@ -40,7 +40,8 @@ takes a ``target``:
      - click:
          target:
            icon: recycle_bin
-           strategy: !TopLeft
+           strategy:
+             TopLeftStrategy: {}
 
 **2. As a visual test** (``icon=``) — works in ``visual.exists``,
 ``visual.not_exists``, ``visual.count_equals``, ``visual.count_min`` and
@@ -56,7 +57,7 @@ takes a ``target``:
 
 That is the whole authoring experience — a name instead of a PNG path. Icons
 are otherwise matched exactly like ``image:`` targets, so strategies
-(``!BestConfidence``, ``!TopLeft``, …) and everything else behave identically.
+(``BestConfidenceStrategy``, ``TopLeftStrategy``, …) and everything else behave identically.
 
 Discovering available names
 ===========================

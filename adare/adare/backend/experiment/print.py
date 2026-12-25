@@ -105,53 +105,56 @@ class ExperimentFlowConsole:
             transient=self.transient,
         ) as live:
             while not self.stop_event.is_set():
-                try:
-                    # Use snapshot to avoid holding lock during render
-                    messages_snapshot = self.state.get_snapshot()
-                    message_identifiers = list(messages_snapshot.keys())
-
-                    # Ensure experiment timer appears first if it exists
-                    if 'EXPERIMENT_TIMER' in message_identifiers:
-                        message_identifiers.remove('EXPERIMENT_TIMER')
-                        message_identifiers.insert(0, 'EXPERIMENT_TIMER')
-
-                    # Generate ALL messages (preserve full history)
-                    prefixes = self._compute_tree_prefixes(message_identifiers, messages_snapshot)
-                    generated_messages = [
-                        self._generate_message(
-                            identifier, messages_snapshot[identifier], tick_count, prefix=prefixes[identifier]
-                        )
-                        for identifier in message_identifiers
-                    ]
-                    non_empty_messages = [msg for msg in generated_messages if msg.strip()]
-
-                    # Apply sliding window: show only recent messages that fit terminal height
-                    terminal_height = self.console.size.height
-                    max_lines = terminal_height - 2  # Reserve 2 lines for Live display overhead
-
-                    if len(non_empty_messages) > max_lines:
-                        # Show most recent messages (tail behavior)
-                        visible_messages = non_empty_messages[-max_lines:]
-                    else:
-                        # Show all messages if they fit
-                        visible_messages = non_empty_messages
-
-                    messages_as_str = '\n'.join(visible_messages)
-                    live.update(messages_as_str)
-                    live.refresh()  # Force manual refresh since auto_refresh=False
-                    tick_count += 1
-
-                except (KeyError, AttributeError, TypeError, ValueError, RuntimeError) as e:
-                    # Don't let message generation errors break the refresh cycle
-                    log.error(f"Error in flow console refresh cycle: {e}")
-                    try:
-                        live.update("Flow console error - please check logs")
-                        live.refresh()
-                    except (RuntimeError, ValueError):
-                        pass
-
+                self._refresh(live, tick_count)
+                tick_count += 1
                 time.sleep(0.067)  # ~67ms sleep for 15 FPS
+
+            # What was logged since the last frame, usually the summary: a console that is not
+            # transient leaves this frame on the terminal.
+            self._refresh(live, tick_count)
         log.debug('rich live thread stopped')
+
+    def _refresh(self, live: Live, tick_count: int) -> None:
+        try:
+            live.update(self._render_visible_messages(tick_count))
+            live.refresh()  # Force manual refresh since auto_refresh=False
+        except (KeyError, AttributeError, TypeError, ValueError, RuntimeError) as e:
+            # Don't let message generation errors break the refresh cycle
+            log.error(f"Error in flow console refresh cycle: {e}")
+            try:
+                live.update("Flow console error - please check logs")
+                live.refresh()
+            except (RuntimeError, ValueError):
+                pass
+
+    def _ordered_messages(self) -> tuple[list[str], dict]:
+        """Identifiers in display order (the experiment timer first) and a snapshot of their messages."""
+        # A snapshot, so the lock is not held while rendering
+        messages = self.state.get_snapshot()
+        return sorted(messages, key=lambda identifier: identifier != 'EXPERIMENT_TIMER'), messages
+
+    def _render_visible_messages(self, tick_count: int) -> str:
+        """The most recent messages that fit the terminal height.
+
+        Rendering a message is the expensive part, and a long run has thousands of them,
+        so only the visible ones are rendered.
+        """
+        identifiers, messages = self._ordered_messages()
+        prefixes = self._compute_tree_prefixes(identifiers, messages)
+        max_lines = max(1, self.console.size.height - 2)  # Reserve 2 lines for Live display overhead
+        visible: list[str] = []
+        lines = 0
+        for identifier in reversed(identifiers):
+            if lines >= max_lines:
+                break
+            message = self._generate_message(identifier, messages[identifier], tick_count, prefix=prefixes[identifier])
+            if not message.strip():
+                continue
+            lines += message.count('\n') + 1  # the summary is one message with many lines
+            if visible and lines > max_lines:
+                break
+            visible.append(message)
+        return '\n'.join(reversed(visible))
 
     def start(self):
         if not self.disable:
@@ -172,14 +175,7 @@ class ExperimentFlowConsole:
         This ensures the full log is visible for review after stopping the live display.
         """
         if not self.disable:
-            # Get final snapshot of all messages
-            messages_snapshot = self.state.get_snapshot()
-            message_identifiers = list(messages_snapshot.keys())
-
-            # Ensure experiment timer appears first if it exists
-            if 'EXPERIMENT_TIMER' in message_identifiers:
-                message_identifiers.remove('EXPERIMENT_TIMER')
-                message_identifiers.insert(0, 'EXPERIMENT_TIMER')
+            message_identifiers, messages_snapshot = self._ordered_messages()
 
             # Generate and print all messages
             prefixes = self._compute_tree_prefixes(message_identifiers, messages_snapshot)
@@ -215,34 +211,19 @@ class ExperimentFlowConsole:
             set_console_log_level(self._original_log_level)
 
     def _compute_tree_prefixes(self, ordered_ids, snapshot):
-        levels = [max(0, snapshot[i]['level'] - self.indent_offset) for i in ordered_ids]
         prefixes = {}
-        for idx, ident in enumerate(ordered_ids):
-            L = levels[idx]
-            if L == 0:
-                prefixes[ident] = ""
-                continue
-            # last sibling at this level? scan forward until level drops below L
-            is_last = True
-            for j in range(idx + 1, len(ordered_ids)):
-                if levels[j] < L:
-                    break
-                if levels[j] == L:
-                    is_last = False
-                    break
-            # ancestor continuation columns for levels 1..L-1
-            segs = []
-            for a in range(1, L):
-                cont = False
-                for j in range(idx + 1, len(ordered_ids)):
-                    if levels[j] < a:
-                        break
-                    if levels[j] == a:
-                        cont = True
-                        break
-                segs.append("[dim]│[/dim]  " if cont else "   ")
-            branch = "[dim]└─[/dim] " if is_last else "[dim]├─[/dim] "
-            prefixes[ident] = "".join(segs) + branch
+        # From the last row up: the levels that have another row below, before the tree
+        # drops to a lower level. One pass, because this runs over every row for each frame.
+        continued: set[int] = set()
+        for identifier in reversed(ordered_ids):
+            level = max(0, snapshot[identifier]['level'] - self.indent_offset)
+            if level == 0:
+                prefixes[identifier] = ""
+            else:
+                ancestors = ["[dim]│[/dim]  " if a in continued else "   " for a in range(1, level)]
+                branch = "[dim]├─[/dim] " if level in continued else "[dim]└─[/dim] "
+                prefixes[identifier] = "".join(ancestors) + branch
+            continued = {a for a in continued if a < level} | {level}
         return prefixes
 
     def _generate_message(self, identifier: str, message_object: dict, spinner_position: int = 0, prefix: str = ""):

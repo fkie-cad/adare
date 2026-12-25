@@ -19,7 +19,7 @@ from adare.types.stages import ConnectToVMStage
 
 from .session import DevModeSession, DevModeState
 from .session_restorer import restore_context, restore_infrastructure_context
-from .vm_state_checker import is_vm_running
+from .vm_state_checker import vm_running_state
 
 if TYPE_CHECKING:
     from .playbook_batch_runner import PlaybookBatchSummary
@@ -152,7 +152,7 @@ class DevModeSessionManager:
         del self._sessions[session_id]
         return True
 
-    async def stop_and_remove_session(self, session_id: str) -> bool:
+    async def stop_and_remove_session(self, session_id: str) -> list[str]:
         """
         Stop a session and remove ALL resources (VM, snapshots, disks).
 
@@ -162,17 +162,18 @@ class DevModeSessionManager:
             session_id: Session ID to remove
 
         Returns:
-            True if session was removed, False if not found
+            What could not be removed (see ``DevModeSession.stop_and_remove``); empty when all is gone
         """
         session = self._sessions.get(session_id)
         if not session:
             log.warning(f"Session {session_id} not found in memory")
-            return False
+            return [f"Session {session_id} is not loaded in this process"]
 
         log.info(f"Stopping and removing session {session_id} with full cleanup")
-        await session.stop_and_remove()
+        failures = await session.stop_and_remove()
+        # Dropped on failure too: a retry loads what is left from the database.
         del self._sessions[session_id]
-        return True
+        return failures
 
     async def stop_session(self, session_id: str) -> bool:
         """
@@ -264,7 +265,11 @@ class DevModeSessionManager:
                 return None
 
             # 3. Validate VM is actually running via hypervisor
-            if not is_vm_running(db_session.vm_name, hypervisor_type):
+            vm_running = vm_running_state(db_session.vm_name, hypervisor_type)
+            if vm_running is None:
+                log.error(f"Session {session_id}: cannot tell whether VM '{db_session.vm_name}' is running")
+                return None
+            if not vm_running:
                 log.warning(f"Session {session_id}: VM '{db_session.vm_name}' is not running. Cannot restore session.")
                 # Update database status to 'stopped' for cleanup
                 db_api.update_session_status(session_id, 'stopped')

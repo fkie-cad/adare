@@ -20,6 +20,16 @@ def handle_api_error(result) -> None:
     sys.exit(report_error(error.code, error.message, error.solutions))
 
 
+def print_warnings(result) -> None:
+    """Print a successful result's warnings to stderr, in every output format."""
+    from rich.console import Console
+
+    console = Console(stderr=True, highlight=False)
+    for warning in result.warnings:
+        console.print('[yellow]Warning:[/yellow] ', end='')
+        console.print(warning, markup=False, soft_wrap=True)
+
+
 def get_project_path(arguments):
     """Get project path from arguments or current directory."""
     project = getattr(arguments, 'project', None)

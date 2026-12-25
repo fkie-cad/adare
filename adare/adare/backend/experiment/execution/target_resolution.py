@@ -12,6 +12,8 @@ import re
 import time
 from pathlib import Path
 
+import attrs
+
 from adare.backend.events.emitters import emit_action
 from adare.backend.experiment.screenshot_store import store_screenshot
 from adare.types.step_actions import ExecuteAction, FindAction
@@ -60,7 +62,7 @@ class TargetResolutionExecutor:
         self.current_action_prefix: str | None = None
         self._manifest_initialized = False
 
-        # Cache for target resolution results: {'target_hash': str, 'result': MatchResult, 'timestamp': float, 'screenshot_path': str, 'generation': int}
+        # Successful matches by _cache_key(), see cache_match()
         self.last_match_cache = {}
 
         # Monotonic counter, incremented once per target-resolution attempt (see
@@ -73,23 +75,10 @@ class TargetResolutionExecutor:
         """Advance the resolution-generation counter. Call once per target-resolution attempt."""
         self._resolution_generation += 1
 
-    def _get_target_hash(self, target) -> str:
-        """Generate a unique hash for a target definition."""
-        # Create a hashable representation of the target criteria
-        # We include strategy type but not memory address
-        strategy_repr = (
-            target.strategy.__class__.__name__ if hasattr(target, 'strategy') and target.strategy else "None"
-        )
-
-        # Combine key target attributes
-        key_parts = [
-            str(target.image) if hasattr(target, 'image') else "None",
-            str(target.text) if hasattr(target, 'text') else "None",
-            str(target.position) if hasattr(target, 'position') else "None",
-            strategy_repr,
-            str(target.offset) if hasattr(target, 'offset') else "None",
-        ]
-        return ":".join(key_parts)
+    @staticmethod
+    def _cache_key(target) -> str:
+        """Identify a target by all its fields and the parameters of its strategy."""
+        return repr(attrs.evolve(target, use_cache=None))
 
     def cache_match(self, target, match_result, screenshot_path: str = None, frame: str | None = None):
         """
@@ -103,15 +92,15 @@ class TargetResolutionExecutor:
         if not match_result:
             return
 
-        target_hash = self._get_target_hash(target)
-        self.last_match_cache[target_hash] = {
+        cache_key = self._cache_key(target)
+        self.last_match_cache[cache_key] = {
             'result': match_result,
             'timestamp': time.time(),
             'screenshot_path': screenshot_path,
             'generation': self._resolution_generation,
             'frame': frame,
         }
-        log.debug(f"Cached match for target {target_hash} at generation {self._resolution_generation}")
+        log.debug(f"Cached match for target {cache_key} at generation {self._resolution_generation}")
 
     def get_cached_match(self, target):
         """
@@ -128,22 +117,22 @@ class TargetResolutionExecutor:
         Returns:
             Tuple of (Match object or None, screenshot_path or None, age_seconds or None)
         """
-        target_hash = self._get_target_hash(target)
-        if target_hash in self.last_match_cache:
-            cache_entry = self.last_match_cache[target_hash]
+        cache_key = self._cache_key(target)
+        if cache_key in self.last_match_cache:
+            cache_entry = self.last_match_cache[cache_key]
 
             if cache_entry['generation'] != self._resolution_generation - 1:
                 log.debug(
-                    f"Dropping stale cache entry for target {target_hash} "
+                    f"Dropping stale cache entry for target {cache_key} "
                     f"(cached at generation {cache_entry['generation']}, now at {self._resolution_generation})"
                 )
-                del self.last_match_cache[target_hash]
+                del self.last_match_cache[cache_key]
                 return None, None, None
 
             age = time.time() - cache_entry['timestamp']
 
             # Log debug info but don't commit to using it yet
-            log.debug(f"Cache hit for target {target_hash} (age: {age:.2f}s)")
+            log.debug(f"Cache hit for target {cache_key} (age: {age:.2f}s)")
             return cache_entry['result'], cache_entry['screenshot_path'], age
 
         return None, None, None
@@ -229,7 +218,7 @@ class TargetResolutionExecutor:
         if should_use_cache and cached_match:
             # One-shot consumption: drop the entry so it can't be reused again even if
             # a later action coincidentally lands on the same generation check.
-            entry = self.last_match_cache.pop(self._get_target_hash(target))
+            entry = self.last_match_cache.pop(self._cache_key(target))
             self.resolution_frame = entry.get('frame')
 
             # Use cached result effectively skipping new screenshot and expensive resolution

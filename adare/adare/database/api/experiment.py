@@ -3,7 +3,9 @@
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from weakref import WeakSet
 
+from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from adare.backend.experiment.directory import ExperimentDirectory
@@ -25,6 +27,7 @@ from adare.database.models.project_models import (
     RunArtifact,
     SyncMetadata,
     TestParameterEntry,
+    mapping_experiment_abstracttest,
 )
 from adare.database.models.sync_identity import apply_remote_identity
 from adare.exceptions import TestSetFormatError
@@ -33,6 +36,11 @@ from adarelib.testset.type import Test as FTest
 from adarelib.testset.type import TestsetFile as FTestsetFile
 
 log = logging.getLogger(__name__)
+
+# Databases that have their statuses and stages: checking them takes about 90 queries, and the
+# event writer opens an ExperimentApi per event. Keyed by engine, because a database file that is
+# deleted and recreated gets a new one (see ``_engine_for``).
+_SEEDED_ENGINES: WeakSet[Engine] = WeakSet()
 
 
 class ExperimentApi(ProjectDatabaseApi):
@@ -45,7 +53,9 @@ class ExperimentApi(ProjectDatabaseApi):
 
     def __enter__(self):
         super().__enter__()
-        self.__fixtures()
+        if self._engine not in _SEEDED_ENGINES:
+            self.__fixtures()
+            _SEEDED_ENGINES.add(self._engine)
         return self
 
     def __fixtures(self):
@@ -149,7 +159,7 @@ class ExperimentApi(ProjectDatabaseApi):
         testset = experiment_directory.load_testset()
         metadata = experiment_directory.load_metadata()
 
-        abstract_test_objects: list = self.__get_abstracttests_from_testsetfile(testset)
+        abstract_tests = self.__tests_from_testset(testset)
         environment_ids = self.get_environments_by_name(metadata.environments)
         if not environment_ids:
             log.info(
@@ -164,9 +174,7 @@ class ExperimentApi(ProjectDatabaseApi):
             sha256_metadata=experiment_directory.sha256_metadata,
             environment_ids=environment_ids,
         )
-        for obj in abstract_test_objects:
-            if obj:
-                experiment.abstract_tests.append(obj)
+        experiment.abstract_tests = abstract_tests
         self._session.add(experiment)
 
         # Flush to get ULID assigned without committing
@@ -240,7 +248,7 @@ class ExperimentApi(ProjectDatabaseApi):
             The re-ingested ``Playbook`` (None when the experiment has no playbook file).
         """
         testset = experiment_directory.load_testset()
-        experiment.abstract_tests = [obj for obj in self.__get_abstracttests_from_testsetfile(testset) if obj]
+        experiment.abstract_tests = self.__tests_from_testset(testset, experiment)
         # The columns a load sets (as create_experiment does); setattr because the
         # legacy Column-typed model gives mypy Column[...] for these attributes.
         columns: dict = {
@@ -524,10 +532,12 @@ class ExperimentApi(ProjectDatabaseApi):
         experiment = self._session.query(Experiment).filter(Experiment.id == experiment_ulid).first()
         return experiment.sha256 == sha256 if experiment else False
 
-    def __get_abstract_test(self, test: FTest) -> AbstractTest | None:
-        """
-        Create or get an abstract test for the new architecture.
-        Uses global database lookups for test functions and stores only IDs.
+    @staticmethod
+    def __resolve_test(test: FTest) -> tuple[str, dict, list[tuple[str, str]]]:
+        """Look a test of a testset up in the global database.
+
+        Returns the id of its testfunction, the version pins of that function and the
+        test's parameters as ``(global parameter id, value)``.
         """
         from adare.database.api.base import GlobalDatabaseApi
 
@@ -575,9 +585,7 @@ class ExperimentApi(ProjectDatabaseApi):
                 ],
             )
 
-        # Create parameter entries for this test (project-specific)
-        # Fix N+1 query: Batch load all parameters at once
-        parameter_entries = []
+        # Single query for all parameters of the test
         parameter_names = list(test.parameter.keys())
 
         with GlobalDatabaseApi() as global_api:
@@ -603,40 +611,61 @@ class ExperimentApi(ProjectDatabaseApi):
                     ],
                 )
 
-            # Create parameter entries using batched lookup
-            for p_key, p_val in test.parameter.items():
-                test_parameter_entry_obj = TestParameterEntry(parameter_id=param_map[p_key], value=str(p_val))
-                self._session.add(test_parameter_entry_obj)
-                parameter_entries.append(test_parameter_entry_obj)
+        return testfunction_id, pin, [(param_map[name], str(value)) for name, value in test.parameter.items()]
 
-        # Check if abstract test already exists
-        abstract_test_obj = (
-            self._session.query(AbstractTest).filter_by(name=test.name, testfunction_id=testfunction_id).first()
-        )
+    def __tests_from_testset(self, testset: FTestsetFile, experiment: Experiment | None = None) -> list[AbstractTest]:
+        """The test rows for the testset of an experiment that is loaded, or reloaded (``experiment``).
 
-        # If abstract test doesn't exist, create it
-        if not abstract_test_obj:
-            abstract_test_obj = AbstractTest(name=test.name, testfunction_id=testfunction_id, **pin)
-            self._session.add(abstract_test_obj)
-        else:
-            # Backfill pins on pre-versioning rows without overwriting an existing pin
-            # (the original pin captures what the experiment was created against).
-            for pin_key, pin_value in pin.items():
-                if getattr(abstract_test_obj, pin_key) is None:
-                    setattr(abstract_test_obj, pin_key, pin_value)
-
-        # Add parameter entries
-        for param_entry in parameter_entries:
-            if param_entry not in abstract_test_obj.parameters:
-                abstract_test_obj.parameters.append(param_entry)
-
-        return abstract_test_obj
-
-    def __get_abstracttests_from_testsetfile(self, testset: FTestsetFile) -> list[AbstractTest]:
+        A row belongs to one experiment and, once written, is never changed: finished runs
+        show their parameters and version pins through it. A reload therefore keeps a row
+        only if nothing about it would change, and gives the test a new row otherwise. The
+        old row stays for the runs made with it; their verdict matches tests by name and
+        testfunction, not by row (:func:`~adare.database.models.run_verdict.test_key`).
         """
-        Get/Creates the tests from the testset file.
+        wanted: dict[tuple[str, str], tuple[dict, list[tuple[str, str]]]] = {}
+        for test in testset.tests:
+            testfunction_id, pin, parameters = self.__resolve_test(test)
+            # The same test twice in one testset is one row with the parameters of both
+            wanted.setdefault((test.name, testfunction_id), (pin, []))[1].extend(parameters)
+
+        own_rows = {(str(row.name), str(row.testfunction_id)): row for row in self.__own_tests(experiment)}
+        rows = []
+        for (name, testfunction_id), (pin, parameters) in wanted.items():
+            row = own_rows.get((name, testfunction_id))
+            if row is None or not self.__describes(row, pin, parameters):
+                row = AbstractTest(name=name, testfunction_id=testfunction_id, **pin)
+                row.parameters = [TestParameterEntry(parameter_id=key, value=value) for key, value in parameters]
+                self._session.add(row)
+            rows.append(row)
+        return rows
+
+    def __own_tests(self, experiment: Experiment | None) -> list[AbstractTest]:
+        """The tests of ``experiment`` that no other experiment uses.
+
+        Databases from before tests were kept apart hold rows that several experiments share.
         """
-        return [self.__get_abstract_test(test) for test in testset.tests]
+        if experiment is None:
+            return []
+        mapping = mapping_experiment_abstracttest.c
+        shared = {
+            test_id
+            for (test_id,) in self._session.query(mapping.abstracttest_id).filter(
+                mapping.abstracttest_id.in_([row.id for row in experiment.abstract_tests]),
+                mapping.experiment_id != experiment.id,
+            )
+        }
+        return [row for row in experiment.abstract_tests if row.id not in shared]
+
+    @staticmethod
+    def __describes(row: AbstractTest, pin: dict, parameters: list[tuple[str, str]]) -> bool:
+        """Whether the row already says exactly this about a test.
+
+        An existing pin may differ: it records the version the experiment was created
+        against. A row from before pins existed has none, and gets none.
+        """
+        # As sets: older reloads added the same entries to a row again and again
+        same_parameters = {(entry.parameter_id, entry.value) for entry in row.parameters} == set(parameters)
+        return same_parameters and all(getattr(row, key) is not None for key, value in pin.items() if value is not None)
 
     def update_experiment_run_status(self, experiment_run_ulid: str, status: int):
         experiment_run = self._session.query(ExperimentRun).filter(ExperimentRun.id == experiment_run_ulid).first()

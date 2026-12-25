@@ -168,159 +168,99 @@ def take_window_screenshots(window: str) -> list[dict[str, Any]]:
     return screenshots
 
 
-def click(x: int, y: int) -> dict[str, str]:
-    """
-    Simulate a mouse click at the specified coordinates.
+def _pyautogui() -> tuple[Any, dict[str, str] | None]:
+    """``(pyautogui, None)``, or ``(None, error result)`` when the agent must not or cannot do GUI work.
+
+    Imported on use only: on a guest whose GUI the host drives, the import itself can fail.
     """
     error = _check_gui_enabled()
     if error:
-        return error
-
+        return None, error
     try:
         import pyautogui
     except ImportError:
-        return {
+        return None, {
             "status": "error",
             "message": "pyautogui is not available. This is required for agent-based GUI execution.",
         }
+    return pyautogui, None
 
+
+def click(x: int, y: int) -> dict[str, str]:
+    """Click with the left mouse button."""
+    pyautogui, error = _pyautogui()
+    if error:
+        return error
     log.info(f"GUI click called with x={x}, y={y}")
     pyautogui.click(x, y)
     return {"status": "success", "message": f"Clicked at ({x}, {y})"}
 
 
 def right_click(x: int, y: int) -> dict[str, str]:
-    """
-    Simulate a right mouse click at the specified coordinates.
-    """
-    error = _check_gui_enabled()
+    """Click with the right mouse button."""
+    pyautogui, error = _pyautogui()
     if error:
         return error
-
-    try:
-        import pyautogui
-    except ImportError:
-        return {
-            "status": "error",
-            "message": "pyautogui is not available. This is required for agent-based GUI execution.",
-        }
-
     log.info(f"GUI right_click called with x={x}, y={y}")
     pyautogui.rightClick(x, y)
     return {"status": "success", "message": f"Right clicked at ({x}, {y})"}
 
 
 def double_click(x: int, y: int) -> dict[str, str]:
-    """
-    Simulate a double mouse click at the specified coordinates.
-    """
-    error = _check_gui_enabled()
+    """Double-click with the left mouse button."""
+    pyautogui, error = _pyautogui()
     if error:
         return error
-
-    try:
-        import pyautogui
-    except ImportError:
-        return {
-            "status": "error",
-            "message": "pyautogui is not available. This is required for agent-based GUI execution.",
-        }
-
     log.info(f"GUI double_click called with x={x}, y={y}")
     pyautogui.doubleClick(x, y)
     return {"status": "success", "message": f"Double clicked at ({x}, {y})"}
 
 
 def drag(x1: int, y1: int, x2: int, y2: int) -> dict[str, str]:
-    """
-    Simulate a mouse drag from (x1, y1) to (x2, y2).
-    """
-    error = _check_gui_enabled()
+    """Drag with the left mouse button from (x1, y1) to (x2, y2)."""
+    pyautogui, error = _pyautogui()
     if error:
         return error
-
-    try:
-        import pyautogui
-    except ImportError:
-        return {
-            "status": "error",
-            "message": "pyautogui is not available. This is required for agent-based GUI execution.",
-        }
-
     log.info(f"GUI drag called from ({x1}, {y1}) to ({x2}, {y2})")
+    pyautogui.moveTo(x1, y1)  # dragTo starts wherever the pointer is
     pyautogui.dragTo(x2, y2, duration=0.5)
     return {"status": "success", "message": f"Dragged from ({x1}, {y1}) to ({x2}, {y2})"}
 
 
 def keyboard_action(action_type: str, key: str) -> dict[str, str]:
-    """
-    Simulate a keyboard action.
-    """
-    error = _check_gui_enabled()
+    """Press a key (``press``), type text (``type``) or press keys joined by ``+`` together (``hotkey``)."""
+    pyautogui, error = _pyautogui()
     if error:
         return error
-
-    try:
-        import pyautogui
-    except ImportError:
-        return {
-            "status": "error",
-            "message": "pyautogui is not available. This is required for agent-based GUI execution.",
-        }
-
+    log.info(f"GUI keyboard {action_type} called with key={key}")
     if action_type == "press":
-        log.info(f"GUI keyboard press called with key={key}")
         pyautogui.press(key)
     elif action_type == "type":
-        log.info(f"GUI keyboard type called with key={key}")
         pyautogui.typewrite(key)
     elif action_type == "hotkey":
-        log.info(f"GUI keyboard hotkey called with key={key}")
         pyautogui.hotkey(*key.split("+"))
+    else:
+        return {"status": "error", "message": f"Unknown keyboard action '{action_type}' (press, type or hotkey)"}
     return {"status": "success", "message": f"Keyboard action {action_type} on {key}"}
 
 
 def scroll(direction: str, amount: int) -> dict[str, str]:
-    """
-    Simulate a scroll action.
-    """
-    error = _check_gui_enabled()
+    """Scroll ``up`` or ``down``."""
+    pyautogui, error = _pyautogui()
     if error:
         return error
-
-    try:
-        import pyautogui
-    except ImportError:
-        return {
-            "status": "error",
-            "message": "pyautogui is not available. This is required for agent-based GUI execution.",
-        }
-
-    if direction == "up":
-        log.info(f"GUI scroll up called with amount={amount}")
-        pyautogui.scroll(amount)
-    elif direction == "down":
-        log.info(f"GUI scroll down called with amount={amount}")
-        pyautogui.scroll(-amount)
+    if direction not in ("up", "down"):
+        return {"status": "error", "message": f"Unknown scroll direction '{direction}' (up or down)"}
+    log.info(f"GUI scroll {direction} called with amount={amount}")
+    pyautogui.scroll(amount if direction == "up" else -amount)
     return {"status": "success", "message": f"Scrolled {direction} by {amount}"}
 
 
 def move_mouse(x: int, y: int) -> dict[str, str]:
-    """
-    Move the mouse to the specified coordinates.
-    """
-    error = _check_gui_enabled()
+    """Move the mouse to the specified coordinates."""
+    pyautogui, error = _pyautogui()
     if error:
         return error
-
-    try:
-        import pyautogui
-    except ImportError:
-        return {
-            "status": "error",
-            "message": "pyautogui is not available. This is required for agent-based GUI execution.",
-        }
-
     log.info(f"GUI move_mouse called with x={x}, y={y}")
     pyautogui.moveTo(x, y)
     return {"status": "success", "message": f"Moved to ({x}, {y})"}

@@ -119,15 +119,3 @@ class HostTestExecutor:
             # Unexpected errors during test execution
             log.error(f"Host Test Executor: Unexpected error executing '{test_name}': {e}", exc_info=True)
             return TestResult.execution_error(e, f"Test execution failed: {e}")
-
-    def supports_test(self, test_class: type) -> bool:
-        """
-        Check if a test class is supported by this executor.
-
-        Args:
-            test_class: Test class to check
-
-        Returns:
-            True if test has execute_on_host=True flag
-        """
-        return getattr(test_class, 'execute_on_host', False)

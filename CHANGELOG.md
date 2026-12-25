@@ -50,6 +50,17 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   elevated in any case (agent: elevated account, guest agent: SYSTEM).
 - **Unknown keys in a post-setup step are a load error** naming the key and the step (`admn:` used
   to be dropped silently).
+- **`stop:` inside a loop or block ends the playbook**, also when nested, as documented. Only the
+  loop or block used to end. Declared tests do not run after a `stop:`, so such a run can now end
+  as "test missing", as with a top-level `stop:`.
+- **After a loop, variables keep the value of the last iteration**, not the first. `index`, `total`
+  and the item name no longer leak out of the loop.
+- **A failing CV server is an error**, no longer "not found", which made `not_exists` conditions
+  true. Playbooks that passed only because of that now fail.
+
+### Security
+- The guest agent no longer writes environment values of shell commands to its log, and guest
+  passwords no longer appear in the host's debug log.
 
 ### Added
 - Post-setup steps take `admin` (root / elevated), `allow_failure` (a failure is a stage warning
@@ -59,7 +70,64 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
 - `adare dev start` runs the environment's post-setup steps after the agent connects, like a run
   does; `--no-postsetup` skips them.
 
+### Changed
+- Icon search runs its stages and scales in parallel: about 6x faster per search on 1080p frames
+  (2.1 s to 0.3 s), same results. `ADARE_CV_THREADS` sets the threads per scale search,
+  `ADARE_CV_MAX_THREADS` caps the busy threads per server, `ADARE_CV_PARALLEL_STAGES=0` runs the
+  stages one after another. A repeated search on an unchanged frame is answered from a cache.
+- Runs end about 5 s sooner: fixed waits are replaced by waiting for the queued events.
+- Windows commands in the user session return when they finish instead of after a fixed 30 s.
+- The live console renders only the visible rows, so long runs use far less CPU. Status and stage
+  rows and the project of a run are looked up once per process, not for every event.
+- List commands with `--json` start up to 40 % faster; testfunction contracts load 7x faster.
+- Testfunctions are loaded right after their upload. `jsonl.line_matches` uses constant memory.
+- Agent-side `drag` starts at its first point; unknown keyboard and scroll kinds are errors.
+
+### Removed
+- Unused client code, about 8,250 lines: the old interactive UI, unreachable CLI, database and VM
+  helpers, unused guest modules. The dependencies `nicegui` and `textual-dev` are gone; `aiohttp`,
+  used by login and downloads, is now declared.
+
 ### Fixed
+- The run log says that a `stop:` halted the playbook; it said "continuing". Same for `continue:`.
+- Stopping a VM no longer freezes the client; a second Ctrl-C and the confirmation of a guest's
+  shutdown dialog work during the wait. Slow guest-agent calls no longer block it either.
+- A failed checkpoint restore no longer destroys the checkpoint's disk; a VM that stays paused is
+  reported as a failure. Checkpoints use the configured libvirt connection.
+- Guest-agent file transfers could silently lose or repeat data after a timeout.
+- `adare vm create` could hang when QEMU printed many warnings.
+- Host-mode tests handle paths with quotes, `$` and spaces, owners with spaces and inactive services.
+  The last entry of the Windows guest PATH and the project tools folder are no longer lost.
+- Windows guest-side filesystem snapshots were empty with the default root and reported outdated
+  sizes. Linux snapshots handle every legal file name and roots with spaces, use the requested
+  timeout and report `skipped_count`.
+- A slow test or snapshot no longer blocks the guest agent, and a disconnect during a tool call
+  leaves nothing behind. Uploading testfunctions again takes effect without a restart.
+- Command timeouts in the guest also end child processes; output that is not UTF-8 no longer loses
+  the exit code; `admin: true` without a shell uses sudo on Linux.
+- Installed software: openSUSE packages, and correct Windows program names and versions.
+- Two runs in one process (web API) no longer lose each other's events. A failed cleanup step no
+  longer leaves the process hanging, and a run without a console no longer sometimes waits 15 s.
+- Actions in nested loops and blocks get unique event ids. Diff mode runs `loop:` actions.
+- Experiments with the same test name and function no longer share a database row, so parameters and
+  server ids no longer mix, and a reload no longer adds the parameters again. Existing rows are not
+  changed; an experiment is separated the next time it is reloaded with changes.
+- `visual.*` tests reach the CV server again; their images are found relative to the playbook folder.
+- A click right after a search for a similar target (other `sweep` index, `closest_to`, `text_match`
+  or `icon`) no longer reuses that match.
+- `adare dev agent` keeps the recorded playbook when a screenshot or model reply fails. `adare dev mcp`
+  searches the current screen. A replay whose click was self-healed is reported as successful.
+- `adare dev remove` keeps the session and reports an error when its VM or disks could not be
+  removed; an unreachable libvirt no longer marks sessions stopped or lets `db compact` run.
+- `adare vm list`, `vm usage` and `vm info` exit 1 with an error on stderr when the database cannot
+  be read. `runs list` and `experiment list` name projects they cannot read.
+- Playbooks may use variables from `save_variable` and from loops; undefined variables inside a loop
+  are reported as warnings.
+- A closed browser tab no longer breaks live updates for other tabs. Requests for submitting and
+  publishing time out instead of hanging, and submit finds open pull requests beyond the first 50.
+- An event queued at the moment the event writer stopped was left unwritten until the next event; as
+  the last event of a run it could be lost, and the run summary waited 15 s for it. One malformed
+  event no longer stops event writing for the rest of the run.
 - Post-setup steps run in file order (stored as a position per environment; existing
   environments are backfilled in insertion order), honour `cwd`, report the guest's stderr, and a
   WebSocket timeout ends the step as a failure instead of making the run INTERRUPTED. Host tests

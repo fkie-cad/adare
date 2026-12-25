@@ -237,36 +237,6 @@ class ImageDecoder:
             # Crop to content bounding box
             trimmed = img[y_min:y_max, x_min:x_max]
 
-            # Composite against background color if configured
-            if CVConstants.SVG_COMPOSITE_BACKGROUND:
-                try:
-                    # Extract BGR and alpha channels
-                    bgr = trimmed[:, :, :3]  # First 3 channels (BGR)
-                    alpha = trimmed[:, :, 3:4]  # 4th channel (alpha), keep dimensions
-
-                    # Parse background color (hex to BGR)
-                    bg_color = ImageDecoder._parse_background_color(CVConstants.SVG_COMPOSITE_BACKGROUND)
-
-                    # Alpha blending: result = foreground * alpha + background * (1 - alpha)
-                    alpha_norm = alpha.astype(np.float32) / 255.0  # Normalize to 0.0-1.0
-
-                    # Create background with same shape as BGR
-                    background = np.full_like(bgr, bg_color, dtype=np.uint8)
-
-                    # Blend: fg * alpha + bg * (1 - alpha)
-                    composited = (
-                        bgr.astype(np.float32) * alpha_norm + background.astype(np.float32) * (1 - alpha_norm)
-                    ).astype(np.uint8)
-
-                    # Use composited result (no alpha channel)
-                    trimmed = composited
-
-                    log.info(f"Composited against background {CVConstants.SVG_COMPOSITE_BACKGROUND}")
-
-                except (ValueError, IndexError) as e:
-                    log.warning(f"Background compositing failed: {e}, keeping alpha channel")
-                    # Keep original trimmed image with alpha
-
             log.info(
                 f"Trimmed transparent padding: {original_width}x{original_height} "
                 f"→ {trimmed_width}x{trimmed_height} "
@@ -285,41 +255,6 @@ class ImageDecoder:
         except Exception as e:
             log.warning(f"Trimming failed: {e}, returning original image")
             return png_bytes
-
-    @staticmethod
-    def _parse_background_color(color: str) -> tuple:
-        """Parse hex color string to BGR tuple for OpenCV.
-
-        Args:
-            color: Hex color string like '#808080' or '#888'
-
-        Returns:
-            BGR tuple (B, G, R) for OpenCV
-
-        Raises:
-            ValueError: If color format is invalid
-        """
-        if not color or not isinstance(color, str):
-            raise ValueError(f"Invalid color format: {color}")
-
-        if color.startswith('#'):
-            color = color[1:]
-
-        # Handle 3-digit hex (#RGB → #RRGGBB)
-        if len(color) == 3:
-            color = ''.join([c * 2 for c in color])
-
-        if len(color) != 6:
-            raise ValueError(f"Invalid hex color length: #{color} (expected 6 digits)")
-
-        try:
-            # Parse RGB and convert to BGR
-            r = int(color[0:2], 16)
-            g = int(color[2:4], 16)
-            b = int(color[4:6], 16)
-            return (b, g, r)  # OpenCV uses BGR order
-        except ValueError as e:
-            raise ValueError(f"Invalid hex color format: #{color}") from e
 
     @staticmethod
     def _preprocess_image_bytes(image_bytes: bytes) -> bytes:
@@ -439,26 +374,6 @@ class FeatureMatchingResult:
         self.scales = scales if scales is not None else [1.0] * len(locations)
         self.sizes = sizes if sizes is not None else [(0, 0)] * len(locations)
         self.success = len(locations) > 0
-
-    def apply_offset(self, offset_x: int, offset_y: int) -> 'FeatureMatchingResult':
-        """Apply coordinate offset to all locations."""
-        offset_locations = [(x + offset_x, y + offset_y) for x, y in self.locations]
-        return FeatureMatchingResult(offset_locations, self.similarities, self.method, self.scales, self.sizes)
-
-    def limit_results(self, max_results: int) -> 'FeatureMatchingResult':
-        """Limit results to max_results, sorted by similarity."""
-        if max_results and self.locations:
-            sorted_results = sorted(
-                zip(self.locations, self.similarities, self.scales, self.sizes), key=lambda item: item[1], reverse=True
-            )[:max_results]
-
-            if sorted_results:
-                locations, similarities, scales, sizes = zip(*sorted_results)
-                return FeatureMatchingResult(
-                    list(locations), list(similarities), self.method, list(scales), list(sizes)
-                )
-
-        return self
 
 
 @dataclass

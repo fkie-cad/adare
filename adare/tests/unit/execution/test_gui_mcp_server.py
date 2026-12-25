@@ -21,7 +21,7 @@ import io
 import pytest
 from PIL import Image
 
-from adare.backend.experiment.target_resolver import TargetMatch
+from adare.backend.experiment.target_resolver import TargetMatch, TargetResolutionError
 from adare.backend.experiment.vlm.mcp_server import GuiMcpServer
 from adare.types.playbook import ActionTestAction, ClickAction, parse_playbook
 
@@ -273,6 +273,59 @@ async def test_find_text_returns_coordinates(tmp_path):
     server = _server(tmp_path, resolver=_FakeResolver(match=match))
     res = await server.find_text('Trash')
     assert res == {'status': 'success', 'x': 120, 'y': 240, 'confidence': pytest.approx(0.91), 'method': 'text'}
+
+
+@pytest.mark.asyncio
+async def test_lookups_see_the_current_screen(tmp_path):
+    """Nothing but a new screenshot tells whether the last action changed the screen."""
+    seen = []
+
+    class Resolver(_FakeResolver):
+        async def resolve_target(self, target, screenshot_base64=None, offset_x=0, offset_y=0):
+            seen.append(screenshot_base64)
+
+    server = _server(tmp_path, Resolver())
+    await server.screenshot()
+    await server.find_text('File')
+    await server.click(1, 1)
+    await server.find_text('Open')
+    await server.key('enter')
+    await server.find_icon('ok.png')
+    assert len(set(seen)) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action', ['scroll', 'wait'])
+async def test_a_click_is_cropped_from_the_screen_after_the_last_action(tmp_path, action):
+    server = _server(tmp_path)
+    server.start_recording(goal='g')
+    crops = []
+    server._recorder.record_click = lambda png, *_a, **_k: crops.append(png)
+    await server.screenshot()
+    before = server._last_png
+    await (server.scroll('down') if action == 'scroll' else server.wait(0))
+    await server.click(5, 5)
+    assert crops[0] != before
+
+
+@pytest.mark.asyncio
+async def test_a_click_is_cropped_from_the_frame_the_harness_looked_at(tmp_path):
+    server = _server(tmp_path)
+    server.start_recording(goal='g')
+    crops = []
+    server._recorder.record_click = lambda png, *_a, **_k: crops.append(png)
+    shown = base64.b64decode((await server.screenshot())['image'])
+    await server.click(5, 5)
+    assert crops == [shown]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_search_is_not_reported_as_not_found(tmp_path):
+    class Resolver(_FakeResolver):
+        async def resolve_target(self, *_a, **_k):
+            raise TargetResolutionError('CV server down')
+
+    assert await _server(tmp_path, Resolver()).find_text('File') == {'status': 'error', 'message': 'CV server down'}
 
 
 @pytest.mark.asyncio

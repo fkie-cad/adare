@@ -2,8 +2,6 @@ import logging
 import os
 
 from . import userconfig
-from .configdirectory import APPDATA_DIR
-from .exceptions import ConfigDirectoryError
 
 log = logging.getLogger(__name__)
 
@@ -15,13 +13,6 @@ def _cfg(name, default):
     while a one-off ``ADARE_*=... adare ...`` still overrides it for a single run.
     """
     return os.environ.get(name) or userconfig.get(name) or default
-
-
-def get_cookie_file():
-    if not APPDATA_DIR:
-        raise ConfigDirectoryError(log, 'the config directory could not be set')
-
-    return APPDATA_DIR / 'adare.cookies'
 
 
 WEBSERVER_URL = 'https://adare.click/'
@@ -39,6 +30,9 @@ ADD_EXPERIMENT_REQUEST_URL = f'{WEBSERVER_URL}api/request/experiment/create/'
 PUBLISH_RUN_URL = f'{WEBSERVER_URL}api/run/publish/'
 
 TIMEOUT_SECONDS = 10
+# (connect, read) seconds. A read timeout is the longest silence, not the whole transfer; a
+# commit on Gitea is slower than an API lookup.
+TRANSFER_TIMEOUT = (TIMEOUT_SECONDS, 60)
 
 # ── OCR engine of the cv-server ──────────────────────────────────────────────
 # Default profile for new cv-servers: rapidocr + latin (pinned RapidOCR, PP-OCRv5

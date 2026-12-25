@@ -280,39 +280,6 @@ class WindowsAgentCommandBuilder(AgentCommandBuilder):
 
         return default_python
 
-    def _resolve_adarevm_path(self, vm: Any) -> str:
-        """Resolve absolute path to adarevm executable from discovered guest PATH.
-
-        Matches both user-install paths (AppData\\Local\\Programs\\Python\\Python311\\Scripts)
-        and all-users install paths (C:\\Program Files\\Python311\\Scripts).
-        """
-        import re
-
-        default_adarevm = "adarevm"  # Fallback
-
-        if not vm or not hasattr(vm, '_cached_guest_path') or not vm._cached_guest_path:
-            return default_adarevm
-
-        # Parse PATH entries
-        path_entries = vm._cached_guest_path.split(';')
-
-        # Look for Python Scripts entry
-        # Matches: ...\Python311\Scripts, C:\Program Files\Python311\Scripts, etc.
-        for entry in path_entries:
-            entry_clean = entry.strip().rstrip('\\')
-            if re.search(r'Python3\d+', entry_clean, re.IGNORECASE) and 'Scripts' in entry_clean:
-                adarevm_exe = f"{entry_clean}\\adarevm.exe"
-                return f'& "{adarevm_exe}"'
-
-        # Fallback: derive Scripts from Python root
-        for entry in path_entries:
-            entry_clean = entry.strip().rstrip('\\')
-            if re.search(r'Python3\d+$', entry_clean, re.IGNORECASE) and 'Scripts' not in entry_clean:
-                adarevm_exe = f"{entry_clean}\\Scripts\\adarevm.exe"
-                return f'& "{adarevm_exe}"'
-
-        return default_adarevm
-
     def _build_conda_install_command(self) -> str:
         """Build Conda installation command."""
         # Use different paths based on hypervisor and mode:
@@ -583,34 +550,6 @@ class LinuxAgentCommandBuilder(AgentCommandBuilder):
 
 
 # Environment Detection Helpers
-
-
-def _extract_python_path_from_cached_path(cached_path: str | None) -> str | None:
-    """Extract Python executable path from cached guest PATH.
-
-    Parses PATH entries to find Python installation directory
-    (e.g., C:\\Users\\adare\\AppData\\Local\\Programs\\Python\\Python312\\)
-    and returns the full path to python.exe.
-
-    Args:
-        cached_path: The cached PATH string from VM discovery
-
-    Returns:
-        Full path to python.exe if found, None otherwise
-    """
-    if not cached_path:
-        return None
-
-    import re
-
-    # Split PATH by semicolon and look for Python directory (not Scripts)
-    for entry in cached_path.split(';'):
-        entry = entry.strip().rstrip('\\')
-        # Match patterns like: ...Python\Python312 or ...Python312 (not Scripts)
-        if re.search(r'Python\d+$', entry, re.IGNORECASE):
-            return f"{entry}\\python.exe"
-
-    return None
 
 
 async def detect_environment(vm, platform: str, stop_event: threading.Event) -> EnvironmentInfo:

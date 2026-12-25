@@ -97,7 +97,7 @@ class GUIToolsMixin:
         log.info(f"Taking screenshot of window: {window}")
         await self.send_event(websocket, EventType.LOG, {"message": f"Taking screenshot of window: {window}"})
         try:
-            result = take_window_screenshots(window)
+            result = await asyncio.to_thread(take_window_screenshots, window)
             await self.send_event(
                 websocket,
                 EventType.LOG,

@@ -17,6 +17,7 @@ except ImportError:
 import base64
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -26,6 +27,7 @@ from adare.helperfunctions.backoff import backoff_delays
 from adare.hypervisor.base.mixins.commands import AbstractCommandMixin
 from adare.hypervisor.exceptions import HypervisorException
 from adare.hypervisor.qemu.libvirt_stderr_redirect import LibvirtStderrRedirect, get_experiment_log_file
+from adare.hypervisor.qemu.powershell import AGENT_STDOUT_LOG, ps_quote, run_as_user_script
 
 if TYPE_CHECKING:
     from adare.hypervisor.qemu.mixins.host import QEMUVMHost as _Host
@@ -34,6 +36,12 @@ else:
 
 
 log = logging.getLogger(__name__)
+
+
+def loggable_command(command: str, limit: int = 200) -> str:
+    """*command* for a log line: shortened, and without encoded scripts (they can hold the guest password)."""
+    command = re.sub(r'(-EncodedCommand\s+)(\S+)', lambda m: f'{m[1]}<{len(m[2])} characters>', command, flags=re.I)
+    return command if len(command) <= limit else f'{command[:limit]}... ({len(command)} characters)'
 
 
 class CommandExecutionMixin(AbstractCommandMixin, _Host):
@@ -208,7 +216,7 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
             admin: If True, run with elevated privileges (sudo on Linux)
             win_noprofile: VirtualBox-specific, silently ignored (different PowerShell invocation)
             use_cmd: VirtualBox-specific, not supported in QEMU
-            run_as_user: VirtualBox-specific, not supported in QEMU (QGA handles session differently)
+            run_as_user: Run in the logged-in user's session through a scheduled task (Windows)
             binary_is_filepath: QEMU-specific, treat command as filepath in Start-Process
             redirect_stderr: Path to redirect stderr output
             redirect_stdout: Path to redirect stdout output
@@ -231,70 +239,34 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
 
         if 'windows' in self.guest_os.lower():
             if run_as_user:
-                rl = "LIMITED" if not admin else "HIGHEST"
-                delay = 30
-                task_name = f"adare_task_{int(time.time())}"
-                user = self.username
-                pw = self.password
-                script_path = "C:\\Windows\\Temp\\adare.ps1"
                 if redirect_stderr:
                     command = f"{command} 2>>\"{redirect_stderr}\""
                 if redirect_stdout:
                     command = f"{command} 1>>\"{redirect_stdout}\""
-
-                command = (
-                    f"& {{ "
-                    f"$u = '{user}'; $p = '{pw}'; $t = '{task_name}'; "
-                    f"$script = '{script_path}'; "
-                    f"$st = (Get-Date).AddMinutes(2).ToString('HH:mm'); "
-                    f"'{command}' | Out-File -FilePath $script -Encoding ascii; "
-                    f"$c = \"powershell.exe -NoProfile{' -WindowStyle Hidden' if hidden_window else ''} -ExecutionPolicy Bypass -File $script\"; "
-                    f"schtasks /Create /TN $t /TR \"$c\" /SC ONCE /ST $st /RU $u /RP $p /RL {rl} /IT /F; "
-                    f"schtasks /Run /TN $t; "
-                    f"Start-Sleep -Seconds {delay}; "
-                    f"$info = schtasks /Query /TN $t /V /FO CSV | ConvertFrom-Csv; "
-                    f"$status = $info.Status; "
-                    f"$rc = $info.'Last Result'; "
-                    f"$msg = \"Task_Status: $status | Last_Result: $rc\"; "
-                    f"[Console]::Error.WriteLine($msg); "
-                    f"if (Test-Path $script) {{ try {{ Remove-Item $script -Force -ErrorAction SilentlyContinue }} catch {{ }} }}; "
-                    f"$portCheck = netstat -ano | Select-String ':18765.*LISTENING'; "
-                    f"if (-not $portCheck -and $status -ne 'Running') {{ "
-                    f"  [Console]::Error.WriteLine('FATAL: adarevm exited (task_status=$status, rc=$rc) and port 18765 is not listening'); "
-                    f"  if (Test-Path 'C:\\Windows\\Temp\\adarevm_stderr.log') {{ "
-                    f"    [Console]::Error.WriteLine('=== adarevm_stderr.log ==='); "
-                    f"    Get-Content 'C:\\Windows\\Temp\\adarevm_stderr.log' -Tail 50 | ForEach-Object {{ [Console]::Error.WriteLine($_) }} "
-                    f"  }}; "
-                    f"  if (Test-Path 'C:\\Windows\\Temp\\adarevm_stdout.log') {{ "
-                    f"    [Console]::Error.WriteLine('=== adarevm_stdout.log ==='); "
-                    f"    Get-Content 'C:\\Windows\\Temp\\adarevm_stdout.log' -Tail 20 | ForEach-Object {{ [Console]::Error.WriteLine($_) }} "
-                    f"  }}; "
-                    f"  exit 1 "
-                    f"}}; "
-                    f"if ($status -eq 'Running' -or $rc -eq '0' -or $rc -eq '0x00041301' -or $rc -eq '267009') {{ exit 0 }} "
-                    f"else {{ [Console]::Error.WriteLine(\"Scheduled task failed: status=$status result=$rc\"); exit 1 }}; "
-                    f"}} "
+                command = run_as_user_script(
+                    command,
+                    self.username,
+                    self.password,
+                    admin=admin,
+                    hidden_window=hidden_window,
+                    starts_agent=redirect_stdout == AGENT_STDOUT_LOG,
                 )
             if background and not run_as_user:
                 import shlex
 
-                command_components = shlex.split(command, posix=False)
-                command = ["Start-Process"]
-                if binary_is_filepath:
-                    binary_path = command_components[0]
-                    command += [f' -FilePath {binary_path}']
-                else:
-                    command += [f" {command_components[0]}"]
-                arguments_string = " ".join(command_components[1:])
+                words = shlex.split(command, posix=False)
+                parts = ["Start-Process"]
+                parts.append(f' -FilePath {words[0]}' if binary_is_filepath else f" {words[0]}")
+                arguments_string = " ".join(words[1:])
                 if arguments_string:
-                    command += [f' -ArgumentList "{arguments_string}"']
+                    parts.append(f' -ArgumentList "{arguments_string}"')
                 if redirect_stderr:
-                    command += [f" -RedirectStandardError {redirect_stderr}"]
+                    parts.append(f" -RedirectStandardError {redirect_stderr}")
                 if redirect_stdout:
-                    command += [f" -RedirectStandardOutput {redirect_stdout}"]
+                    parts.append(f" -RedirectStandardOutput {redirect_stdout}")
                 if hidden_window:
-                    command += [" -WindowStyle Hidden"]
-                command = " ".join(command)
+                    parts.append(" -WindowStyle Hidden")
+                command = " ".join(parts)
 
             if inject_user_path and not run_as_user:
                 # Attempt lazy PATH discovery if not yet attempted
@@ -306,18 +278,10 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
                         "PATH discovery was attempted but failed - inject_user_path will use fallback paths only"
                     )
 
-                base_path = self._cached_guest_path or ""
-
-                custom_path_dirs = [r'C:\adare\project_shared\tools', r'C:\adare\shared\tools']
-
-                # Join only the items that aren't empty
-                paths = base_path + ";".join(custom_path_dirs)
+                guest_dirs = [d for d in (self._cached_guest_path or "").split(';') if d]
+                paths = ";".join([*guest_dirs, r'C:\adare\project_shared\tools', r'C:\adare\shared\tools'])
                 log.debug(f"Injecting user PATH dirs: {paths}")
-                # command = f'$env:Path = "{path_dirs_str};$env:Path"; {command}'
-                if background:
-                    command = f'$env:Path += ";{paths}"; {command}'
-                else:
-                    command = f'$env:Path += ";{paths}"; & {command}'
+                command = f"$env:Path += {ps_quote(f';{paths}')}; {'' if background else '& '}{command}"
 
             command_base64 = base64.b64encode(command.encode('utf-16le')).decode('utf-8')
             return ["powershell.exe", "-EncodedCommand", command_base64]
@@ -559,44 +523,6 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
             log.warning(f"PATH discovery failed due to missing expected key: {e}")
             return None
 
-    async def _discover_python_scripts_path(self) -> str | None:
-        """
-        Discover the Scripts directory for the Python installation in the guest.
-        This is where tools like adarevm, pip, uv are located.
-        """
-        if hasattr(self, '_cached_python_scripts_path') and self._cached_python_scripts_path:
-            return self._cached_python_scripts_path
-
-        try:
-            log.debug("Attempting to discover Python Scripts path")
-
-            # Wait for user session on Windows
-            if 'windows' in self.guest_os.lower():
-                await self._wait_for_user_session()
-
-                # Check for Python in standard AppData location
-                # We prioritize the User installation
-                check_cmd = (
-                    f'Get-ChildItem -Path "C:\\Users\\{self.username}\\AppData\\Local\\Programs\\Python" '
-                    f'-Filter "Python*" -Directory -ErrorAction SilentlyContinue | '
-                    f'Select-Object -First 1 -ExpandProperty FullName'
-                )
-
-                returncode, stdout, _ = await self._execute_guest_command_via_agent(command=check_cmd, timeout=30)
-
-                if returncode == 0 and stdout.strip():
-                    python_base = stdout.strip()
-                    scripts_path = f"{python_base}\\Scripts"
-                    log.info(f"Found Python Scripts path: {scripts_path}")
-                    self._cached_python_scripts_path = scripts_path
-                    return scripts_path
-
-            return None
-
-        except (TimeoutError, HypervisorException, OSError) as e:
-            log.warning(f"Error discovering Python scripts path: {e}")
-            return None
-
     async def _detect_xauthority(self) -> str | None:
         """
         Detect XAUTHORITY file location in Linux guest VM.
@@ -820,7 +746,8 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
         Returns:
             Tuple of (returncode, stdout, stderr)
         """
-        if self.get_state() != "running":
+        # In a thread: it can wait for the redirect lock while another guest agent call is in flight
+        if await asyncio.to_thread(self.get_state) != "running":
             log.error("VM must be running to execute guest commands")
             return -1, "", "VM not running"
 
@@ -919,16 +846,16 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
             return -1, "", "Timeout"
 
         except TimeoutError as e:
-            log.error(f"Timeout executing guest command '{command}': {e}")
+            log.error(f"Timeout executing guest command '{loggable_command(command)}': {e}")
             return -1, "", f"Command execution timeout: {e}"
         except json.JSONDecodeError as e:
-            log.error(f"Invalid JSON response from guest agent for command '{command}': {e}")
+            log.error(f"Invalid JSON response from guest agent for command '{loggable_command(command)}': {e}")
             return -1, "", f"Invalid JSON response: {e}"
         except ConnectionError as e:
-            log.error(f"Connection error executing guest command '{command}': {e}")
+            log.error(f"Connection error executing guest command '{loggable_command(command)}': {e}")
             return -1, "", f"Connection error: {e}"
         except OSError as e:
-            log.error(f"OS error executing guest command '{command}': {e}")
+            log.error(f"OS error executing guest command '{loggable_command(command)}': {e}")
             return -1, "", f"OS error: {e}"
 
     async def _send_qga_command_via_libvirt(self, command: dict, timeout: int = 5) -> dict:
@@ -951,12 +878,6 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
             import libvirt
 
             try:
-                # Ensure libvirt domain is available
-                try:
-                    self._ensure_libvirt_domain()
-                except HypervisorException as e:
-                    return {"error": {"desc": f"Domain not available: {e}"}}
-
                 # Send command via libvirt API
                 cmd_json = json.dumps(command)
                 execute_name = command.get('execute', 'unknown')
@@ -964,7 +885,7 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
                     args = command.get('arguments', {})
                     path = args.get('path', '')
                     cmd_args = args.get('arg', [])
-                    full_cmd = " ".join([path] + cmd_args)
+                    full_cmd = loggable_command(" ".join([path] + cmd_args))
                     log.debug(f"Sending QGA command via libvirt: guest-exec ({full_cmd})")
                 else:
                     log.debug(f"Sending QGA command via libvirt: {execute_name}")
@@ -972,17 +893,18 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
                 # Get experiment log file for stderr capture
                 log_file = get_experiment_log_file()
 
-                # Suppress libvirt warnings from console, capture to log
-                with LibvirtStderrRedirect(log_file=log_file, suppress_console=True):
-                    result = libvirt_qemu.qemuAgentCommand(
-                        self._libvirt_domain,
-                        cmd_json,
-                        timeout,  # seconds; callers pass higher values for file I/O
-                        0,  # flags
-                    )
+                def _agent_command() -> str:  # in a worker thread: a guest agent may take seconds to answer
+                    self._ensure_libvirt_domain()
+                    # Suppress libvirt warnings from console, capture to log
+                    with LibvirtStderrRedirect(log_file=log_file, suppress_console=True):
+                        return str(libvirt_qemu.qemuAgentCommand(self._libvirt_domain, cmd_json, timeout, 0))
+
+                result = await asyncio.to_thread(_agent_command)
 
                 return json.loads(result)
 
+            except HypervisorException as e:
+                return {"error": {"desc": f"Domain not available: {e}"}}
             except libvirt.libvirtError as e:
                 # "guest agent is not responding / not connected" is the normal
                 # signal while the guest is still booting; callers poll and retry
