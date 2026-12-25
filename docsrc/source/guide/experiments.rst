@@ -148,6 +148,43 @@ Running Experiments
    # Run on all configured environments
    adare experiment run my-experiment
 
+.. _batch-runs:
+
+Many runs in parallel
+=====================
+
+``adare experiment batch`` works through many runs with a queue:
+
+.. code-block:: bash
+
+   # 20 runs on every environment the experiment lists
+   adare experiment batch my-experiment --repeat 20
+
+   # Several experiments on one environment, four at a time
+   adare experiment batch 'browser_*' my-experiment -e ubuntu24043 --parallel 4
+
+   # Only list what would run
+   adare experiment batch my-experiment --repeat 20 --dry-run
+
+* **How many at once.** With ``--parallel auto`` (default) a run starts when the host has CPU, RAM
+  and disk left for it. The need is measured from earlier runs of the environment
+  (:doc:`host-resources`). ``ADARE_MAX_VMS`` is the upper limit in any case.
+* **Failed starts are repeated**, once by default (``--retries``): the VM did not boot, the agent
+  could not be installed, the display stayed off. Nothing of the experiment had happened by then.
+  The failed run stays listed as failed. **A run whose playbook started is never repeated**, its
+  failure is a result.
+* **A nearly full disk** (``ADARE_MIN_FREE_DISK_GB``) stops new runs; the running ones finish.
+* **Outdated images.** If the image does not hold the current guest agent, every run installs it
+  again, which takes minutes. Once a run has shown that, the batch does not start; rebuild the image or
+  pass ``--allow-outdated-agent``.
+* **Ctrl-C** starts nothing more and lets the running runs wind down; a second one ends their VMs.
+* **Output.** Each run's output, its result and ``summary.json`` are in
+  ``<project>/.adare/batches/<time>/``.
+* **Test mode** keeps the runs of the batch, but the next single test run reduces them to the newest
+  ``ADARE_TEST_RUNS_KEEP`` again. Use ``--production`` for runs you want to keep.
+
+Other options of ``adare experiment run`` are passed on with ``--run-option "--capture-pcap"``.
+
 Managing Experiments
 ====================
 

@@ -9,6 +9,7 @@ change yields a new version, the installed-version check in ``agent_installer``
 sees the mismatch, and the guest reinstalls.
 """
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -17,6 +18,11 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path
+
+try:  # POSIX only; on Windows hosts the runtime folder is not locked
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 log = logging.getLogger(__name__)
 
@@ -137,7 +143,25 @@ def runtime_copy_stale(source: Path, target: Path) -> bool:
     return source_hash(source) != source_hash(target)
 
 
+@contextlib.contextmanager
+def _runtime_lock(vm_runtime_dir: Path):
+    """One process at a time refreshes a project's runtime folder (it is deleted and rebuilt)."""
+    if fcntl is None:
+        yield
+        return
+    vm_runtime_dir.parent.mkdir(parents=True, exist_ok=True)
+    with (vm_runtime_dir.parent / f'.{vm_runtime_dir.name}.lock').open('w') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)  # released when the file is closed
+        yield
+
+
 def ensure_vm_runtime(vm_runtime_dir: Path, sources: dict[str, Path]) -> None:
+    """Refresh the project's agent copies and wheels (see :func:`_refresh_vm_runtime`), one process at a time."""
+    with _runtime_lock(vm_runtime_dir):
+        _refresh_vm_runtime(vm_runtime_dir, sources)
+
+
+def _refresh_vm_runtime(vm_runtime_dir: Path, sources: dict[str, Path]) -> None:
     """
     Make ``vm_runtime_dir`` hold current copies of the agent packages and their wheels.
 

@@ -258,7 +258,22 @@ mode alike) compare the playbook's hash with the loaded one:
     * ``--no-runlog`` - Do not save the adare log to the run directory
     * ``--allow-emulation`` - Allow QEMU TCG software emulation for a foreign guest architecture (slow)
 
+``adare experiment batch <experiment>...``
+  Run many experiments in parallel through a queue; see :ref:`batch-runs`. Names or quoted patterns.
+
+  Options:
+    * ``-e, --environment TEXT`` - Environment name or pattern (default: those each experiment lists)
+    * ``-n, --repeat INTEGER`` - Runs of each experiment and environment (default 1)
+    * ``-j, --parallel [auto|INTEGER]`` - Runs at a time (default ``auto``: as many as CPU, RAM and disk have room for)
+    * ``--retries INTEGER`` - How often a run is repeated that failed before its playbook started (default 1)
+    * ``--production``, ``--debug-screenshots``, ``--vm-memory``, ``--vm-cpus`` - As for ``run``
+    * ``--run-option TEXT`` - Any other option of ``run``, e.g. ``--run-option "--capture-pcap"`` (repeatable)
+    * ``--allow-outdated-agent`` - Start although the image lacks the current guest agent
+    * ``--dry-run`` - Only list the runs
+
 **Batch Execution with Glob Patterns**
+
+With ``run`` the combinations run one after the other; use ``batch`` to run them in parallel.
 
 ADARE supports advanced batch execution allowing you to run multiple experiments across multiple environments using glob patterns:
 
@@ -798,7 +813,7 @@ print tab-separated text; use ``--json`` for structured output.
     * ``--force, -f`` - Overwrite a testfunction used in experiments (deletes the associated runs)
 
 ``adare test sync``
-  Hash-based create/update of all bundled collections (``visual`` is host-native and never synced).
+  Hash-based create/update of all bundled collections.
 
 ``adare test versions <collection>[.<function>]``
   Version history of a collection or one function. Editing only a docstring does

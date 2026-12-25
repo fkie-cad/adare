@@ -1,0 +1,23 @@
+# `stop:` inside a loop ends the whole playbook: the last command would fail the run.
+actions:
+  - loop:
+      times: 10
+      actions:
+        - command:
+            command: "echo {{ index }} | tee -a /tmp/stop.txt"
+            shell: true
+            capture:
+              variable: n
+        - test: loop_ran
+        - stop:
+            condition:
+              variable: n
+              equals: "2"
+  - command:
+      command: "exit 1"
+      shell: true
+tests:
+  - name: loop_ran
+    function: standard.file_exists
+    parameter:
+      dst: /tmp/stop.txt

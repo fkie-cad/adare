@@ -133,6 +133,7 @@ def register(cli, AliasedGroup, exec_with_error_printing):
         default=False,
         help='Allow QEMU TCG software emulation when the environment guest architecture does not match the host CPU (slow; hardware acceleration is used otherwise). Also honored via hypervisor_config.allow_emulation in the environment YAML.',
     )
+    @click.option('--run-ulid', hidden=True, help='Id for the run, chosen by the caller (used by batch)')
     @click.option('--project', '-p', help='Name of the project')
     @click.pass_context
     def run(
@@ -155,6 +156,7 @@ def register(cli, AliasedGroup, exec_with_error_printing):
         filter_pcap,
         export_memory_dump,
         allow_emulation,
+        run_ulid,
         project,
     ):
         """Run an experiment in a given environment or all environments if none specified.
@@ -195,11 +197,16 @@ def register(cli, AliasedGroup, exec_with_error_printing):
             filter_pcap=filter_pcap,
             export_memory_dump=export_memory_dump,
             allow_emulation=allow_emulation,
+            run_ulid=run_ulid,
             project=project,
             verbose=ctx.obj.verbose,
             very_verbose=ctx.obj.very_verbose,
         )
         exec_with_error_printing(exec_experiment_run, args)
+
+    from adare.cli.experiment_batch import register as register_batch
+
+    register_batch(experiment, exec_with_error_printing)
 
     @experiment.command()
     @click.argument('name', default='TrashBinDeleteFile', required=False)

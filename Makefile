@@ -40,7 +40,7 @@ help:
 	@echo "  ci-hygiene      Lint workflows, scan for secrets, check large files/conflict markers/tool pins (CI)."
 	@echo "  release-check   Check a release tag before/after tagging: TAG=<package>-v<version> (CI: release.yml)."
 	@echo "  build           Build one package's sdist + wheel into dist/release/: PACKAGE=<name>."
-	@echo "  smoke-live      Boot a real VM and run a small experiment (needs KVM + the env): ENV=<name>."
+	@echo "  smoke-live      Boot a real VM and run a small experiment (needs KVM + the env): ENV=<name>, DESKTOP=1 for the screen checks."
 	@echo "---------------------------------------"
 
 # The install scripts do the work (uv sync --locked, CLIs on PATH, appdata, DB
@@ -246,4 +246,4 @@ build:
 # on the self-hosted runner; see scripts/smoke_live.py.
 ENV = ubuntu2404-x86
 smoke-live:
-	$(SCRIPT_PY) scripts/smoke_live.py --env "$(ENV)" --adare "$(INSTALLED_ADARE)"
+	$(SCRIPT_PY) scripts/smoke_live.py --env "$(ENV)" --adare "$(INSTALLED_ADARE)" $(if $(DESKTOP),--desktop)

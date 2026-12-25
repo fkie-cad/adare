@@ -100,3 +100,73 @@ def test_png_level_from_env(monkeypatch, value, expected):
 
 def test_wait_for_pending_without_work():
     assert screenshot_store.wait_for_pending(timeout=0) == 0
+
+
+@pytest.mark.parametrize('level', ['9', 'off'])
+def test_repeated_frames_share_one_file(tmp_path, monkeypatch, level):
+    monkeypatch.setenv(ENV_VAR, level)
+    raw, img = _screenshot_png(level=1)
+    paths = [tmp_path / f'{i:03d}.png' for i in range(6)]
+
+    for path in paths:  # some arrive before, some while, some after the recompression
+        store_screenshot(path, raw)
+        if path is paths[3]:
+            assert wait_for_pending(timeout=30) == 0
+    assert wait_for_pending(timeout=30) == 0
+
+    assert len({path.stat().st_ino for path in paths}) == 1
+    assert all(_pixels(path) == img.tobytes() for path in paths)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [p.name for p in paths]
+    if level == '9':
+        assert paths[0].stat().st_size < len(raw)
+
+
+def test_frames_are_not_linked_across_folders(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV_VAR, 'off')
+    raw, _ = _screenshot_png()
+    for run in ('a', 'b'):
+        (tmp_path / run).mkdir()
+        store_screenshot(tmp_path / run / '000.png', raw)
+
+    assert (tmp_path / 'a/000.png').stat().st_ino != (tmp_path / 'b/000.png').stat().st_ino
+
+
+def test_overwriting_one_name_leaves_the_others_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV_VAR, 'off')
+    raw, _ = _screenshot_png()
+    first, second = tmp_path / '000.png', tmp_path / '001.png'
+    store_screenshot(first, raw)
+    store_screenshot(second, raw)
+
+    store_screenshot(second, b'another frame')
+
+    assert first.read_bytes() == raw
+    assert second.read_bytes() == b'another frame'
+
+
+@pytest.mark.parametrize('change', ['removed', 'edited'])
+def test_a_changed_first_copy_is_not_linked(tmp_path, monkeypatch, change):
+    monkeypatch.setenv(ENV_VAR, 'off')
+    raw, _ = _screenshot_png()
+    first, second = tmp_path / '000.png', tmp_path / '001.png'
+    store_screenshot(first, raw)
+    first.unlink() if change == 'removed' else first.write_bytes(b'edited')
+
+    store_screenshot(second, raw)
+
+    assert second.read_bytes() == raw
+
+
+def test_without_hard_links_every_frame_gets_its_own_file(tmp_path, monkeypatch):
+    monkeypatch.setenv(ENV_VAR, 'off')
+
+    def no_links(*_args, **_kwargs):
+        raise OSError('not supported')
+
+    monkeypatch.setattr(screenshot_store.os, 'link', no_links)
+    raw, _ = _screenshot_png()
+    paths = [tmp_path / '000.png', tmp_path / '001.png']
+    for path in paths:
+        store_screenshot(path, raw)
+
+    assert [path.read_bytes() for path in paths] == [raw, raw]

@@ -19,6 +19,22 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def _note_image_agent(context, wheels_dir, current: bool) -> None:
+    """Remember whether the image holds the current agent; warn if every run of it reinstalls one."""
+    from adare.backend.experiment import image_agent
+    from adare.backend.experiment.agent_wheels import wheel_versions
+
+    expected = wheel_versions(wheels_dir)
+    if not expected:
+        return
+    if not current:
+        log.warning(
+            "The VM image does not contain the current guest agent, so every run installs it again. "
+            "Rebuild the image with this ADARE version to save that time."
+        )
+    image_agent.record_for_environment(getattr(context, 'environment_ulid', None), expected, current)
+
+
 # ---------------------------------------------------------------------------
 # Windows-aarch64 guest display resolution
 # ---------------------------------------------------------------------------
@@ -361,6 +377,8 @@ async def install_and_run_adare_vm(context, stop_event: threading.Event, force_i
 
         # Step 4: Build all commands
         commands = await builder.build_commands(env_info, vm, stop_event)
+        if not force_install:
+            _note_image_agent(context, wheels_dir, commands.skip_installation)
         if force_install:
             commands.skip_installation = False
 

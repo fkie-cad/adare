@@ -1,0 +1,66 @@
+# Features that unit tests can only fake: run by scripts/smoke_live.py on a desktop guest.
+settings:
+  enable_filesystem_diff: false
+actions:
+  - loop:
+      times: 3
+      actions:
+        - command:
+            command: "echo round-{{ index }} >> /tmp/live.txt; echo {{ index }}"
+            shell: true
+            capture:
+              variable: last
+        - screenshot: {}
+  - command:
+      command: "echo last={{ last }} >> /tmp/live.txt"
+      shell: true
+  - command:
+      command: "echo spare-7; exit 3"
+      shell: true
+      allow_failure: true
+      capture:
+        variable: spare
+  - command:
+      command: "echo spare={{ spare }} >> /tmp/live.txt"
+      shell: true
+  # Would block for two minutes, and time out, if it did not run in the background
+  - command:
+      command: "sleep 120; echo late > /tmp/background.txt"
+      shell: true
+      background: true
+  - command:
+      command: "nohup xdg-open /tmp/live.txt >/dev/null 2>&1 &"
+      shell: true
+  - wait_until:
+      condition:
+        exists:
+          text: "last=2"
+      timeout: 60
+  - test: text_is_on_screen
+  - test: other_text_is_not
+  - test: loop_variable_kept
+  - test: failed_command_captured
+  - test: background_still_runs
+tests:
+  - name: text_is_on_screen
+    function: visual.exists
+    parameter:
+      text: "last=2"
+  - name: other_text_is_not
+    function: visual.not_exists
+    parameter:
+      text: "zebra crossing 4711"
+  - name: loop_variable_kept
+    function: standard.file_content_contains
+    parameter:
+      dst: /tmp/live.txt
+      content: "last=2"
+  - name: failed_command_captured
+    function: standard.file_content_contains
+    parameter:
+      dst: /tmp/live.txt
+      content: "spare=spare-7"
+  - name: background_still_runs
+    function: standard.file_does_not_exist
+    parameter:
+      dst: /tmp/background.txt

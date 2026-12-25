@@ -623,6 +623,23 @@ async def step_start_mcp_server(context: ExperimentRunCtx):
                 )
 
 
+async def _check_displays(context: ExperimentRunCtx) -> None:
+    """Before the playbook: the display of every guest it operates from the host must be on."""
+    from adare.backend.experiment.execution.base import GUIExecutionMode
+    from adare.backend.experiment.screen_check import ensure_display_active, needs_screen
+
+    if context.hypervisor_type != 'qemu' or not needs_screen(context.playbook):
+        return
+    from adare.backend.experiment.execution.qemu_host_gui_executor import QEMUHostGUIExecutor
+
+    for machine_key, view in _machine_views(context):
+        if view.vm is None or getattr(view.vm, 'adare_gui_mode', None) != GUIExecutionMode.HOST:
+            continue  # inside the guest the agent sees its own desktop, not QEMU's display
+        await ensure_display_active(
+            QEMUHostGUIExecutor(view.vm), machine_key or 'the guest', stop_event=context.user_interrupt_event
+        )
+
+
 async def step_execute_experiment(context: ExperimentRunCtx):
     """Execute the experiment using the playbook controller."""
 
@@ -644,6 +661,8 @@ async def step_execute_experiment(context: ExperimentRunCtx):
         else:
             for _key, view in _machine_views(context):
                 await test_loader._install_dependencies_only(view.client)
+
+    await _check_displays(context)
 
     # Then run the actual experiment
     with StageCtxManager(ExperimentRunStage(), context.experiment_run_ulid, event=context.user_interrupt_event):

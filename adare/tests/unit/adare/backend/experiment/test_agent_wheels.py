@@ -258,3 +258,25 @@ class TestEnsureVmRuntime:
         agent_wheels.ensure_vm_runtime(runtime, sources)
 
         assert (runtime / 'adarevm' / 'pyproject.toml').exists()
+
+
+def test_two_runs_do_not_refresh_the_runtime_at_the_same_time(tmp_path, monkeypatch):
+    """The folder is deleted and rebuilt: a second run must find it finished, not half built."""
+    busy = threading.Lock()
+    overlaps = []
+
+    def refresh(_directory, _sources):
+        overlaps.append(not busy.acquire(blocking=False))
+        threading.Event().wait(0.05)
+        busy.release()
+
+    monkeypatch.setattr(agent_wheels, '_refresh_vm_runtime', refresh)
+    runs = [
+        threading.Thread(target=agent_wheels.ensure_vm_runtime, args=(tmp_path / 'vm_runtime', {})) for _ in range(4)
+    ]
+    for run in runs:
+        run.start()
+    for run in runs:
+        run.join()
+
+    assert overlaps == [False] * 4

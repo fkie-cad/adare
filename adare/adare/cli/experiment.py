@@ -611,6 +611,8 @@ def exec_experiment_run(arguments):
             file_log_level = getattr(arguments, 'file_log_level', None)
             if file_log_level is not None:
                 run_kwargs['file_log_level'] = file_log_level
+            if run_ulid := getattr(arguments, 'run_ulid', None):
+                run_kwargs['run_ulid'] = run_ulid
 
             from datetime import UTC, datetime
 

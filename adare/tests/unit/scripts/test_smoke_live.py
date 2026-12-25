@@ -60,3 +60,49 @@ def test_default_run_id_uses_the_github_run(monkeypatch):
     monkeypatch.setenv('GITHUB_RUN_ID', '123')
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
     assert smoke.default_run_id() == '123-2'
+
+
+def _fake_batch(monkeypatch, status='SUCCESS', code=0, linked=True):
+    """`adare experiment batch` that leaves one run with two screenshots and a summary."""
+    calls = []
+
+    def call(cmd, **_):
+        calls.append(cmd)
+        project = smoke.Path(cmd[cmd.index('-p') + 1])
+        frames = project / 'run/live_stop/2026/reporting/screenshots'
+        frames.mkdir(parents=True)
+        (frames / '000.png').write_bytes(b'frame')
+        if linked:
+            (frames / '001.png').hardlink_to(frames / '000.png')
+        else:
+            (frames / '001.png').write_bytes(b'frame')
+        batch = project / '.adare/batches/2026'
+        batch.mkdir(parents=True)
+        summary = _result(status) | {'summary': {'most_at_once': 2}}
+        (batch / 'summary.json').write_text(smoke.json.dumps(summary))
+        return code
+
+    monkeypatch.setattr(smoke.subprocess, 'call', call)
+    return calls
+
+
+def test_desktop_checks_copy_the_experiments_and_run_them_as_a_batch(tmp_path, monkeypatch):
+    calls = _fake_batch(monkeypatch)
+
+    smoke.desktop_checks('adare', 'env', tmp_path, 3)
+
+    [cmd] = calls
+    assert cmd[:5] == ['adare', 'experiment', 'batch', 'live_features', 'live_stop']
+    assert cmd[cmd.index('--repeat') + 1] == '3'
+    assert (tmp_path / 'experiments/live_features/playbook.yml').is_file()
+
+
+@pytest.mark.parametrize(
+    ('options', 'reason'),
+    [({'status': 'FAILED', 'code': 1}, 'FAILED'), ({'code': 1}, 'exited 1'), ({'linked': False}, 'share a file')],
+)
+def test_desktop_checks_report_what_went_wrong(tmp_path, monkeypatch, options, reason):
+    _fake_batch(monkeypatch, **options)
+
+    with pytest.raises(smoke.SmokeError, match=reason):
+        smoke.desktop_checks('adare', 'env', tmp_path, 1)

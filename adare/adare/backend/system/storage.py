@@ -79,6 +79,7 @@ def physical_size(path: Path) -> tuple[int, int]:
     if not path.is_dir() or path.is_symlink():
         return _allocated(st), 1
     total = files = 0
+    linked: set[tuple[int, int]] = set()  # files with several names (repeated screenshots) count once
     stack = [path]
     while stack:
         current = stack.pop()
@@ -92,8 +93,13 @@ def physical_size(path: Path) -> tuple[int, int]:
                 if entry.is_dir(follow_symlinks=False):
                     stack.append(Path(entry.path))
                 else:
-                    total += _allocated(entry.stat(follow_symlinks=False))
+                    st = entry.stat(follow_symlinks=False)
                     files += 1
+                    if st.st_nlink > 1:
+                        if (st.st_dev, st.st_ino) in linked:
+                            continue
+                        linked.add((st.st_dev, st.st_ino))
+                    total += _allocated(st)
             except OSError:
                 continue
     return total, files

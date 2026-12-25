@@ -1,0 +1,4 @@
+environments: []
+description: "Live check: stop"
+tags:
+  - smoke

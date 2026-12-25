@@ -72,3 +72,14 @@ def test_uncounted_skips_directories_already_counted(tmp_path):
 
     assert files == 2
     assert size < 50_000
+
+
+def test_a_file_with_two_names_counts_once(tmp_path):
+    """Repeated screenshots of a run are hard links to one file."""
+    first = tmp_path / '000.png'
+    first.write_bytes(b'x' * 100_000)
+    size, _ = physical_size(tmp_path)
+
+    (tmp_path / '001.png').hardlink_to(first)
+
+    assert physical_size(tmp_path) == (size, 2)

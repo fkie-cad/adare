@@ -19,6 +19,7 @@ import json
 import logging
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,10 @@ log = logging.getLogger(__name__)
 # QEMU SLIRP SMB gateway address (fixed by QEMU)
 SMB_GATEWAY = '10.0.2.4'
 SMB_SHARE_NAME = 'qemu'
+
+_WINDOWS_SETTLE_SECONDS = 5
+_LINUX_MOUNT_SECONDS = 15.0  # how long a Linux guest gets until its network is up
+_MOUNT_RETRY_SECONDS = 0.5
 
 
 def _file_states(root: Path) -> dict[str, tuple[int, int]]:
@@ -160,15 +165,13 @@ class SMBStrategy(FileTransferStrategy):
         Args:
             context: ExperimentRunCtx containing VM
         """
-        # Wait for guest OS to stabilize
-        stabilization_delay = 5
-        log.info(f"Waiting {stabilization_delay}s for guest OS to stabilize before SMB mount...")
-        await asyncio.sleep(stabilization_delay)
-
         is_windows = 'windows' in context.guest_platform.lower()
 
         try:
             if is_windows:
+                # Services are still starting although guest commands already work
+                log.info(f"Waiting {_WINDOWS_SETTLE_SECONDS}s for the guest to settle before the SMB mount...")
+                await asyncio.sleep(_WINDOWS_SETTLE_SECONDS)
                 await self._mount_smb_windows(context)
             else:
                 await self._mount_smb_linux(context)
@@ -303,13 +306,16 @@ class SMBStrategy(FileTransferStrategy):
             f'-o guest,vers=2.0,uid=0,gid=0'
         )
 
-        result = await context.vm.run_command(
-            mount_cmd,
-            stop_event=context.user_interrupt_event,
-        )
-
-        if result.returncode != 0:
-            raise HypervisorException(f"Failed to mount SMB share on Linux guest: {result.stderr}")
+        # A guest that just booted may not have its network yet: try at once and again until it has
+        deadline = time.monotonic() + _LINUX_MOUNT_SECONDS
+        while True:
+            result = await context.vm.run_command(mount_cmd, stop_event=context.user_interrupt_event)
+            if result.returncode == 0:
+                break
+            if time.monotonic() >= deadline or context.user_interrupt_event.is_set():
+                raise HypervisorException(f"Failed to mount SMB share on Linux guest: {result.stderr}")
+            log.debug(f"SMB mount not possible yet: {result.stderr}")
+            await asyncio.sleep(_MOUNT_RETRY_SECONDS)
 
         # Verify mount
         verify = await context.vm.run_command(

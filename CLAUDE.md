@@ -117,7 +117,7 @@ tests:
 - Also `make test-testfunctions` (host Python, no libvirt needed), `make test-cv`, `make test-cov` (unit suite + coverage floor `COV_MIN`: raise it as coverage grows, never lower it), `make test-install` (real `make install` + `make update`)
 - CI (`.github/workflows/tests.yml`) runs on every push/PR to dev and main: lint (+ `make ci-hygiene`: actionlint, gitleaks, large files, conflict markers, ruff/mypy pins in sync), unit (Linux with coverage floor, macOS), guest, CV server, docs (`make docs` fails on Sphinx warnings), install on Linux/macOS/Windows; keep it green
 - Releases: tag `<package>-v<version>` on main → `release.yml` (`make release-check`, Tests, `make build`, GitHub Release; no PyPI). Steps in CHANGELOG.md's versioning policy; scripts tested in `adare/tests/unit/scripts/`
-- Live-VM smoke (`live-smoke.yml`, `make smoke-live ENV=...`) runs only on release tags and `workflow_dispatch`, on the self-hosted `adare-live` runner. Never add a `pull_request` trigger to it (public repo)
+- Live-VM smoke (`live-smoke.yml`, `make smoke-live ENV=...`, `DESKTOP=1` adds `scripts/live_checks` for desktop guests) runs only on release tags and `workflow_dispatch`, on the self-hosted `adare-live` runner. Never add a `pull_request` trigger to it (public repo)
 - Every built-in testfunction needs tests in `tests/unit/testfunctions/test_<collection>.py` and a reference page (enforced by `test_testfunction_coverage.py`)
 - Experiments / interactive mode against real VMs are otherwise manual
 
