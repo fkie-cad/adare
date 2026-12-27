@@ -73,6 +73,9 @@ class _FakeResolver:
         self.images_dir = None
         self._match = match
 
+    async def dump_all_text(self, screenshot_base64):
+        return []
+
     async def resolve_target(self, target, screenshot_base64=None, offset_x=0, offset_y=0):
         return self._match
 

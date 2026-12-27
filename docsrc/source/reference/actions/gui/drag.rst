@@ -12,9 +12,9 @@ Usage Example
      # Drag by coordinates
      - drag:
          src:
-           coordinates: [100, 200]
+           position: [100, 200]
          dst:
-           coordinates: [300, 400]
+           position: [300, 400]
          description: "Drag file to trash"
 
      # Drag by image
@@ -61,12 +61,15 @@ Both ``src`` and ``dst`` support:
 
 - ``image``: Reference image path
 - ``text``: Text to find via OCR
-- ``coordinates``: [x, y] pixel coordinates
+- ``position``: [x, y] pixel coordinates
 
 Notes
 -----
 
 - Drag operation simulates mouse press, move, and release
+- Both ends are searched on the screen before the drag, so ``dst`` must be visible then
+- The mouse button is released even if the drag fails on the way
+- The GUI agent and ``adare dev mcp`` record drags with an image for each end
 - Useful for file operations, UI rearrangement, and drag-drop interfaces
 
 See Also

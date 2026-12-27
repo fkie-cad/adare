@@ -333,6 +333,54 @@ When you modify test function code on the host, push the changes to the running 
 
 This repackages the test files from the host and uploads them to the VM. The guest agent extracts them and uses the updated code for subsequent test executions.
 
+.. _dev-record:
+
+Recording Your Own Session
+==========================
+
+``adare dev record`` lets you do the steps yourself and writes a playbook that repeats them:
+
+.. code-block:: bash
+
+   adare dev record -o experiments/open-case/playbook.yml --goal "open a case and save it"
+
+Work in the VM window, then press ``Ctrl+C`` in the terminal. Nothing is installed or run in the
+guest: QEMU logs the inputs, and ADARE watches the screen from the host (QEMU only).
+
+What you did freely is turned into steps that do not depend on your timing or on positions:
+
+- **Targets are images**, cut from the screen before the pointer came near, so that no highlight or
+  tooltip is in them. A crop grows until only one place on the screen looks like it.
+- **Text helps where images do not.** Rows of a list, equal checkboxes and empty cells look alike. ADARE
+  then clicks the text on the place or the name below an icon, names the ``cell`` by its row and column (tables with a header,
+  spreadsheets), or goes from the text in the same line to it, so the step still works
+  after the list scrolled. It uses only text that is on the screen once, that is read the same twice, and
+  that does not change by itself like a time. Otherwise it keeps the image.
+- **Pauses become checks.** ADARE looks for what appeared in the pause and gives a replay three times
+  as long. Time to think is dropped.
+- **Typed text is one step**, without the typos you corrected.
+
+ADARE then restores the VM and replays the playbook (``--replays``, default 3), and rates it. The agent's
+playbooks get the same rating:
+
+.. code-block:: text
+
+   How reproducible is it?
+     ✓ Each target is unique on its screen
+     ✓ Steps wait for the screen
+     ~ The effect of each step is checked: not for step 6
+     ~ The goal is checked at the end: only the last screen; add a test
+     ✓ It works again from the same start: 3 of 3 replays worked
+
+What a playbook cannot repeat is listed as a warning, such as ``Ctrl`` held during a click.
+
+The raw recording stays beside the playbook in ``<name>_recording``. ``adare dev record --from <folder>
+-o <playbook>`` converts it again without a VM.
+
+.. warning::
+
+   The raw recording and the playbook hold everything you type, also passwords, and the recording
+   holds pictures of the screen. Look at them before you share them.
 
 GUI Agent
 =========
@@ -426,9 +474,9 @@ Optional: Element Grounding
 ---------------------------
 
 When ``ADARE_LOCATE_URL`` points at a running LocateAnything grounding sidecar,
-approved click crops are tightened to the true element bounding box instead of a
-fixed box around the click point, making the recorded playbook more robust on
-replay. Grounding is best-effort -- a miss falls back to the fixed crop and never
+approved click crops start as the true element bounding box instead of a
+small box around the click point, making the recorded playbook more robust on
+replay. Grounding is best-effort -- a miss falls back to that box and never
 aborts the run. Omit the variable to disable it.
 
 Replaying a Recorded Run

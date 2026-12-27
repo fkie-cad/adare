@@ -27,6 +27,7 @@ A `Target` says *what on screen* an action refers to. Fields:
 |--------------|-----------------|---------|
 | `text`       | str             | OCR text to find on screen (**preferred**) |
 | `image`      | str             | filename of an image crop to template-match (recorder-only; the author has no crops, so avoid) |
+| `cell`       | `{row, column}` | cell of a table: a text of its row and the header of its column (`{row: "7", column: "B"}` in a spreadsheet) |
 | `position`   | `[x, y]`        | absolute pixel coordinate (fragile; last resort) |
 | `text_match` | TextMatchConfig | how `text` is matched (see below) |
 | `strategy`   | strategy object | which match to pick when several are found |

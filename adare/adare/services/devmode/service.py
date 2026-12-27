@@ -8,6 +8,7 @@ The service is composed from mixins that handle specific concerns:
 - SessionManagementMixin: Session lifecycle (start, resume, stop, list, etc.)
 - ActionExecutionMixin: Action and playbook execution
 - CheckpointManagementMixin: Checkpoints, resets, and VM resource validation
+- RecordingMixin: Record what a person does, as a playbook
 """
 
 from adare.backend.devmode.manager import DevModeSessionManager
@@ -17,6 +18,7 @@ from adare.services.devmode.authoring import AuthoringMixin
 from adare.services.devmode.checkpoint_management import CheckpointManagementMixin
 from adare.services.devmode.gui_agent import GuiAgentMixin
 from adare.services.devmode.mcp_serving import McpServingMixin
+from adare.services.devmode.recording import RecordingMixin
 from adare.services.devmode.session_management import SessionManagementMixin
 
 
@@ -27,6 +29,7 @@ class DevModeService(
     GuiAgentMixin,
     McpServingMixin,
     AuthoringMixin,
+    RecordingMixin,
 ):
     """
     Service for development mode operations.

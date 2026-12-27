@@ -9,6 +9,7 @@ from adare.backend.experiment.execution.base import ActionResult
 from adare.backend.experiment.forensic_reporter import ForensicReporter
 from adare.database.models.project_models import ActionEvent
 from adare.types.playbook import ClickAction, CommandAction, KeyboardAction, Target
+from adare.types.step_actions import FindAction
 
 pytestmark = pytest.mark.unit
 
@@ -61,3 +62,12 @@ def test_forensic_log_shows_text_effect_skip_and_error():
 def test_command_event_carries_the_exit_code_of_the_agent():
     result = ActionResult(success=False, message='failed', data={'returncode': 3, 'stdout': '', 'stderr': 'no'})
     assert _complete(CommandAction(command='false'), result)['return_code'] == 3
+
+
+def test_the_details_of_a_match_reach_the_forensic_log():
+    match = {'similarity': 0.98, 'found_by': 'verified', 'size': [20, 10], 'candidates': 1, 'image_sha256': 'ab'}
+    result = ActionResult(success=True, coordinates=(3, 4), data={'match': match})
+    data = _complete(FindAction(description='finding ok.png', target_info={'image': 'ok.png'}), result)
+    assert data['match'] == match
+    event = ActionEvent(id='e1', success=True, action_data=json.dumps(data))
+    assert ForensicReporter()._extract_result_details(event)['match'] == match

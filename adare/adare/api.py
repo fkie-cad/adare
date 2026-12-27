@@ -119,6 +119,14 @@ class DevModeAPI:
         """Author a playbook from human text steps (no VLM planner)."""
         return self._service.run_gui_author(request)
 
+    def record_session(self, request):
+        """Record what a person does in the session VM until Ctrl-C, as a playbook (blocking)."""
+        return self._service.record_session(request)
+
+    def convert_recording(self, request):
+        """Turn an earlier recording into a playbook again."""
+        return self._service.convert_recording(request)
+
     def serve_mcp(self, request):
         """Serve the session VM as a GUI-automation MCP server (blocking)."""
         return self._service.serve_mcp(request)

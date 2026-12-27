@@ -35,7 +35,27 @@ def test_crop_of_the_region_that_appeared():
     crop, reason = derive_effect_crop(png(), png(DIALOG), png(DIALOG))
     assert reason is None
     left, top, right, bottom = crop.box
-    assert left <= 500 and top <= 300 and right >= 760 and bottom >= 440
+    assert left >= 495 and top <= 310 and right <= 765 and bottom >= 320  # the part with something to see
+    assert cv2.imdecode(np.frombuffer(crop.png, np.uint8), 0).std() > 10
+
+
+def test_what_has_gone_leaves_nothing_to_look_for():
+    crop, reason = derive_effect_crop(png(DIALOG), png(), png())
+    assert crop is None and 'gone' in reason
+
+
+def test_new_content_is_better_than_the_larger_empty_place():
+    """A list gives way to a single row: the row is the effect, not the white below it."""
+    row = (100, 100, 200, 40)
+    crop, _ = derive_effect_crop(png((100, 200, 900, 60), (100, 300, 900, 60)), png(row), png(row))
+    left, top, right, bottom = crop.box
+    assert left >= 95 and top >= 95 and right <= 305 and bottom <= 145
+
+
+def test_what_was_there_before_proves_nothing():
+    first, second = (100, 100, 200, 40), (100, 300, 200, 40)
+    crop, reason = derive_effect_crop(png(first), png(first, second), png(first, second))
+    assert crop is None and 'before' in reason
 
 
 def test_no_crop_when_only_the_clock_changed():

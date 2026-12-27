@@ -284,6 +284,8 @@ class PlaybookApi(ProjectDatabaseApi):
             result["text"] = target.text
         if target.icon:
             result["icon"] = target.icon
+        if target.cell:
+            result["cell"] = attrs.asdict(target.cell)
         if target.text_match:
             result["text_match"] = attrs.asdict(target.text_match)
         if target.position:

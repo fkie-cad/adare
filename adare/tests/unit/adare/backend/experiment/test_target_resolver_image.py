@@ -5,6 +5,7 @@ The CV server is replaced by a fake MCP client, so these tests need no VM and no
 
 import base64
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -12,6 +13,7 @@ from PIL import Image
 from adare.backend.experiment import target_resolver as tr
 from adare.backend.experiment.execution.target_resolution import TargetResolutionExecutor
 from adare.types.playbook import (
+    ClickAction,
     Offset,
     SweepStrategy,
     Target,
@@ -185,3 +187,36 @@ def test_min_margin_and_offset_are_stored_with_the_target():
     stored = api._target_to_json(Target(image="x.png", min_margin=0.07, offset=Offset(base="top-left")))
     assert stored["min_margin"] == 0.07
     assert stored["offset"]["base"] == "top-left"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "near_miss, hint",
+    [
+        ({"location": [392, 578], "similarity": 0.757, "size": [31, 27]}, "Most similar: 76% at (392, 578)"),
+        (None, None),
+    ],
+)
+async def test_a_similar_place_is_named_but_not_clicked(tmp_path, monkeypatch, caplog, near_miss, hint):
+    result = {"locations": [], "similarities": []} | ({"near_miss": near_miss} if near_miss else {})
+    resolver = _resolver(tmp_path, monkeypatch, result)
+    assert await resolver.resolve_target(Target(image="btn.png"), SCREEN_B64) is None
+    assert "No match for image 'btn.png'" in caplog.text
+    assert hint in caplog.text if hint else "Most similar" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_click_records_how_its_target_was_found(tmp_path, monkeypatch):
+    found = {'locations': [(50, 60), (150, 60)], 'similarities': [0.8, 0.97], 'sizes': [[20, 10], [22, 11]]}
+    resolver = _resolver(tmp_path, monkeypatch, {**found, 'methods': ['orb', 'template']})
+    executor = TargetResolutionExecutor(None, resolver)
+    executor.get_current_screenshot_with_path = AsyncMock(return_value=('c2NyZWVu', None))
+    action = ClickAction(target=Target(image='btn.png'))
+    result = await executor.execute_action_with_steps(action, AsyncMock(return_value={'status': 'success'}))
+    match = result.data['match']
+    assert len(match.pop('image_sha256')) == 64
+    assert match == {'similarity': 0.97, 'found_by': 'template', 'size': [22, 11], 'candidates': 2, 'runner_up': 0.8}
+
+    resolver.mcp_client.call_tool = AsyncMock(return_value={'locations': []})
+    result = await executor.execute_action_with_steps(action, AsyncMock())
+    assert not result.success and executor.last_evidence is None

@@ -184,7 +184,7 @@ class ForensicReporter:
                     result_details['error'] = action_data['error_message']
                 if action_data.get('skipped'):
                     result_details['skipped'] = True
-                for key in ('verified', 'click_attempts', 'effect', 'effect_info'):
+                for key in ('verified', 'click_attempts', 'effect', 'effect_info', 'match'):
                     if action_data.get(key) is not None:
                         result_details[key] = action_data[key]
 

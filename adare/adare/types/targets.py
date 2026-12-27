@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import attrs
 
 
@@ -74,6 +76,14 @@ class TopLeftStrategy:
     """Select topmost-leftmost match."""
 
     pass
+
+
+@attrs.define
+class ExactTextStrategy(TopLeftStrategy):
+    """The default for text: a line that is exactly the text wins over one that only contains it.
+
+    Top-left among equals. Set by :func:`default_strategy`, not written in playbooks.
+    """
 
 
 @attrs.define
@@ -198,6 +208,24 @@ class TextMatchConfig:
                 )
 
 
+def _header(value: Any) -> str:
+    if value is None or isinstance(value, bool):  # YAML reads NO and ON as a yes/no value
+        raise ValueError(f'a row or column has to be a text or a number, got {value!r}: put it in quotes')
+    return str(value).strip()
+
+
+@attrs.define
+class Cell:
+    """A cell of a table, named by a text of its row and the header of its column (``7`` and ``B`` in a sheet)."""
+
+    row: str = attrs.field(converter=_header)
+    column: str = attrs.field(converter=_header)
+
+    def __attrs_post_init__(self):
+        if not self.row or not self.column:
+            raise ValueError('a cell needs a row and a column')
+
+
 @attrs.define
 class Target:
     image: str | None = None
@@ -212,8 +240,18 @@ class Target:
     # otherwise be reused. Default (None/True): auto-reuse.
     min_margin: float | None = None  # Image targets: accept the selected match only if its confidence beats the
     # best other candidate by at least this much (0.0-1.0). None = no margin check.
+    cell: Cell | None = None  # The place where a row and a column of a table cross
+
+    @property
+    def label(self) -> str:
+        """What is searched, in a few words."""
+        if self.cell:
+            return f'cell {self.cell.row} / {self.cell.column}'
+        return str(self.image or self.text or self.icon or f'position {self.position}')
 
     def __attrs_post_init__(self):
+        if self.cell and (self.image or self.text or self.icon or self.position):
+            raise ValueError('Target.cell cannot be combined with image, text, icon or position')
         if self.min_margin is not None and not (0.0 <= self.min_margin <= 1.0):
             raise ValueError(f"Target.min_margin must be between 0.0 and 1.0, got {self.min_margin}")
 
@@ -228,3 +266,12 @@ class ExistsCondition:
 class NotExistsCondition:
     text: str | None = None
     image: str | None = None
+
+
+def default_strategy(target: Target) -> BestConfidenceStrategy | TopLeftStrategy:
+    """The strategy of a target that names none."""
+    if target.image:
+        return BestConfidenceStrategy()
+    if target.text and (target.text_match is None or target.text_match.mode == 'substring'):
+        return ExactTextStrategy()
+    return TopLeftStrategy()

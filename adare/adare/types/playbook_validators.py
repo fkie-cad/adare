@@ -373,6 +373,11 @@ class VariableUsageValidator(PlaybookValidator):
             self._extract_from_string(target.image, f'{field_prefix}.image', action_index, action_type, references)
         if target.icon:
             self._extract_from_string(target.icon, f'{field_prefix}.icon', action_index, action_type, references)
+        if target.cell:
+            for name in ('row', 'column'):
+                self._extract_from_string(
+                    getattr(target.cell, name), f'{field_prefix}.cell.{name}', action_index, action_type, references
+                )
 
     def _extract_from_wait_condition(
         self, condition, field_prefix: str, action_index: int, action_type: str, references: dict[str, list[tuple]]

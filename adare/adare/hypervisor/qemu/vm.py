@@ -1405,8 +1405,7 @@ class QEMUVM(
         """
         Execute drag operation via QMP input-send-event command.
 
-        Sends position and button events separately for reliable execution.
-        Automatically normalizes pixel coordinates to QEMU USB tablet range (0-32767).
+        Once pressed, the button is released in any case: otherwise every later click would be a drag.
 
         Args:
             x1: Start X coordinate in pixels
@@ -1421,83 +1420,48 @@ class QEMUVM(
             RuntimeError: If screen resolution is not yet known
         """
         await self._ensure_tablet_active()
+        start, end = self._normalize_coordinates(x1, y1), self._normalize_coordinates(x2, y2)
 
-        # Normalize both start and end coordinates
-        norm_x1, norm_y1 = self._normalize_coordinates(x1, y1)
-        norm_x2, norm_y2 = self._normalize_coordinates(x2, y2)
-
-        # Step 1: Move to start position
-        move_start_command = {
-            "execute": "input-send-event",
-            "arguments": {
-                "events": [
-                    {"type": "abs", "data": {"axis": "x", "value": norm_x1}},
-                    {"type": "abs", "data": {"axis": "y", "value": norm_y1}},
-                ]
-            },
-        }
-        response1 = await self._send_qmp_command(move_start_command)
-        if 'error' in response1:
-            log.error(f"QMP drag move to start failed: {response1.get('error')}")
+        if not await self._send_input('drag move to start', self._pointer_at(*start)):
             return False
-
         await asyncio.sleep(0.01)
+        moved = False
+        try:
+            if await self._send_input('drag button press', self._left_button(True)):
+                # Hold at the press point so the toolkit registers the button-down on
+                # the item before motion begins (required for GTK/Nautilus DnD).
+                await asyncio.sleep(0.15)
+                moved = await self._drag_pointer(start, end)
+        finally:
+            released = await self._send_input('drag button release', self._left_button(False))
+        return moved and released
 
-        # Step 2: Press left button
-        press_command = {
-            "execute": "input-send-event",
-            "arguments": {"events": [{"type": "btn", "data": {"button": "left", "down": True}}]},
-        }
-        response2 = await self._send_qmp_command(press_command)
-        if 'error' in response2:
-            log.error(f"QMP drag button press failed: {response2.get('error')}")
-            return False
-
-        # Hold at the press point so the toolkit registers the button-down on
-        # the item before motion begins (required for GTK/Nautilus DnD).
-        await asyncio.sleep(0.15)
-
-        # Step 3: Move to end in INTERPOLATED steps (while holding button).
-        # A single teleport does not trigger GTK drag-and-drop: the toolkit must
-        # see continuous pointer motion crossing the drag threshold. Send a
-        # sequence of intermediate absolute positions with small real-time gaps.
-        steps = 25
-        move_responses = []
-        for i in range(1, steps + 1):
-            frac = i / steps
-            ix = int(round(norm_x1 + (norm_x2 - norm_x1) * frac))
-            iy = int(round(norm_y1 + (norm_y2 - norm_y1) * frac))
-            move_cmd = {
-                "execute": "input-send-event",
-                "arguments": {
-                    "events": [
-                        {"type": "abs", "data": {"axis": "x", "value": ix}},
-                        {"type": "abs", "data": {"axis": "y", "value": iy}},
-                    ]
-                },
-            }
-            resp = await self._send_qmp_command(move_cmd)
-            if 'error' in resp:
-                log.error(f"QMP drag interpolated move failed: {resp.get('error')}")
+    async def _drag_pointer(self, start: tuple[int, int], end: tuple[int, int], steps: int = 25) -> bool:
+        """Move the pointer in small steps: a toolkit starts a drag only on continuous motion, not on a jump."""
+        for step in range(1, steps + 1):
+            x, y = (round(a + (b - a) * step / steps) for a, b in zip(start, end, strict=True))
+            if not await self._send_input('drag move', self._pointer_at(x, y)):
                 return False
-            move_responses.append(resp)
             await asyncio.sleep(0.02)
-
         # Settle at the drop target so it can highlight/accept before release.
         await asyncio.sleep(0.2)
-        response3 = move_responses[-1] if move_responses else {'return': {}}
+        return True
 
-        # Step 4: Release button
-        release_command = {
-            "execute": "input-send-event",
-            "arguments": {"events": [{"type": "btn", "data": {"button": "left", "down": False}}]},
-        }
-        response4 = await self._send_qmp_command(release_command)
-        if 'error' in response4:
-            log.error(f"QMP drag button release failed: {response4.get('error')}")
+    @staticmethod
+    def _pointer_at(x: int, y: int) -> list[dict]:
+        return [{"type": "abs", "data": {"axis": axis, "value": value}} for axis, value in (("x", x), ("y", y))]
+
+    @staticmethod
+    def _left_button(down: bool) -> list[dict]:
+        return [{"type": "btn", "data": {"button": "left", "down": down}}]
+
+    async def _send_input(self, what: str, events: list[dict]) -> bool:
+        """Send input events in one QMP command; False (and a log line naming *what*) if QEMU refused it."""
+        response = await self._send_qmp_command({"execute": "input-send-event", "arguments": {"events": events}})
+        if 'return' not in response:
+            log.error(f"QMP {what} failed: {response.get('error')}")
             return False
-
-        return all('return' in r for r in [response1, response2, response3, response4])
+        return True
 
     async def send_qmp_keyboard(self, events: list[dict]) -> bool:
         """

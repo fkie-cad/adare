@@ -298,6 +298,37 @@ class TestHostInput:
         assert len(xs) == 25 and xs == sorted(xs) and xs[-1] == 32767
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('failing', [2, 10])  # the press itself, a move
+    async def test_a_drag_that_breaks_off_releases_the_button(self, qemu_vm, monkeypatch, failing):
+        sent = []
+
+        async def send(command):
+            sent.append(command['arguments']['events'])
+            return {'error': 'refused'} if len(sent) == failing else {'return': {}}
+
+        async def no_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(qemu_vm, '_send_qmp_command', send)
+        monkeypatch.setattr(asyncio, 'sleep', no_sleep)
+        qemu_vm.update_screen_resolution(1000, 1000)
+        assert await qemu_vm.send_qmp_mouse_drag(0, 0, 900, 900) is False
+        assert len(sent) == failing + 1
+        assert sent[-1] == [{'type': 'btn', 'data': {'button': 'left', 'down': False}}]
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_drag_releases_the_button(self, qemu_vm, sent, monkeypatch):
+        async def cancelled(seconds):
+            if seconds == 0.02:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(asyncio, 'sleep', cancelled)
+        qemu_vm.update_screen_resolution(1000, 1000)
+        with pytest.raises(asyncio.CancelledError):
+            await qemu_vm.send_qmp_mouse_drag(0, 0, 900, 900)
+        assert sent[-1] == [{'type': 'btn', 'data': {'button': 'left', 'down': False}}]
+
+    @pytest.mark.asyncio
     async def test_scroll_is_one_wheel_press_per_notch(self, qemu_vm, sent):
         assert await qemu_vm.send_qmp_scroll(0) and sent == []
         assert await qemu_vm.send_qmp_scroll(-2)

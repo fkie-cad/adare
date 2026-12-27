@@ -30,6 +30,7 @@ from .actions import AgentAction, parse_action
 from .client import VLMClient
 from .exceptions import AgentError, PlaybookRecordingError, VLMError
 from .recorder import PlaybookRecorder
+from .text_target import TextReader, read_reliably
 from .visual_log import annotate_click_png
 from .visual_log import label_font as _label_font  # noqa: F401 - text_author imports it from here
 
@@ -188,6 +189,8 @@ class GuiAgent:
             self._steps_dir = self.run_dir / 'steps'
             self._steps_dir.mkdir(parents=True, exist_ok=True)
 
+        #: Reads the text of a screen for recorded targets (see ``text_target``)
+        self.read_texts: TextReader | None = None
         self._history: list[str] = []
         self._records: list[StepRecord] = []
         # Set by ``execute_subgoal`` while the reactive loop is scoped to one
@@ -372,7 +375,7 @@ class GuiAgent:
 
     def _emit_decided(self, index: int, action: AgentAction) -> None:
         coords = None
-        if action.kind in (A.CLICK, A.DOUBLE_CLICK) and action.x is not None:
+        if action.kind in A.POINTED and action.x is not None:
             coords = (action.x, action.y)
         self._emit(
             {
@@ -415,8 +418,8 @@ class GuiAgent:
         header = f'Step {index} — {action.kind.upper()}'
         if detail:
             header += f'  "{detail}"'
-        if action.kind in (A.CLICK, A.DOUBLE_CLICK) and action.x is not None:
-            header += f'  @ ({action.x}, {action.y})'
+        if action.where:
+            header += f'  @ {action.where}'
         elif action.kind == A.TYPE and action.text is not None:
             header += f'  text={action.text!r}'
         elif action.kind == A.KEY and action.combo:
@@ -522,6 +525,15 @@ class GuiAgent:
 
     # -- action execution + recording --------------------------------------
 
+    async def _drag(self, action: AgentAction, pre_png: bytes) -> str:
+        start, end = action.drag_ends
+        res = await self.executor.drag(*start, *end)
+        if self.recorder:
+            self.recorder.record_drag(pre_png, start, end, action.describe, action.to_describe)
+            await self._use_texts(pre_png)
+            await self._attach_effect(pre_png, res)
+        return str(res.get('status', 'unknown'))
+
     async def _execute(self, action: AgentAction, pre_png: bytes) -> str:
         """Execute one action over the GUI executor; record it. Return status."""
         kind = action.kind
@@ -541,8 +553,11 @@ class GuiAgent:
                     double=double,
                     bbox=action.crop_bbox,
                 )
+                await self._use_texts(pre_png)
                 await self._attach_effect(pre_png, res)
             return res.get('status', 'unknown')
+        if kind == A.DRAG:
+            return await self._drag(action, pre_png)
         if kind == A.TYPE:
             res = await self.executor.keyboard('type', action.text or '')
             if self.recorder:
@@ -591,6 +606,11 @@ class GuiAgent:
             self._stall_note = None
             return status
         return 'unknown'
+
+    async def _use_texts(self, pre_png: bytes) -> None:
+        """Read the screen only if the image of the step just recorded is not clear enough."""
+        if self.recorder and self.read_texts and self.recorder.unclear:
+            self.recorder.use_texts(pre_png, await read_reliably(self.read_texts, pre_png))
 
     async def _attach_effect(self, pre_png: bytes, res: dict) -> None:
         """Let the recorder derive a ``verify:`` for the step just recorded (best-effort)."""
@@ -837,7 +857,10 @@ class GuiAgent:
                 screenshot_file=shot_file,
             )
         )
-        self._history.append(f'{index}. {action.kind}({action.describe or action.summary}) -> {logged}')
+        what = action.describe or action.summary
+        if action.kind == A.DRAG:
+            what += f' {action.where} {action.to_describe}'.rstrip()
+        self._history.append(f'{index}. {action.kind}({what}) -> {logged}')
         return 'skipped' if choice == 'skip' else 'executed'
 
 

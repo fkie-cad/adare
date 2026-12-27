@@ -5,14 +5,17 @@ This module provides target resolution by leveraging the existing MCP GUI server
 for CV/OCR capabilities (find_icon and find_text tools).
 """
 
+import asyncio
 import base64
 import binascii
+import hashlib
 import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from adare.backend.experiment.cell_target import AmbiguousCellError, find_cell, is_line
 from adare.types.playbook import (
     BestConfidenceStrategy,
     BottomLeftStrategy,
@@ -26,6 +29,7 @@ from adare.types.playbook import (
     TopLeftStrategy,
     TopRightStrategy,
 )
+from adare.types.targets import Cell, ExactTextStrategy, default_strategy
 
 # Stage events are now handled by action events in playbook controller
 
@@ -41,6 +45,9 @@ class TargetMatch:
     method: str  # 'image', 'text', 'position'
     region: tuple[int, int, int, int] | None = None  # x, y, width, height
     text: str | None = None  # Original text for text matches
+    size: tuple[int, int] | None = None  # of the matched image on the screen
+    found_by: str | None = None  # search method of the CV server (image matches)
+    evidence: dict[str, Any] | None = None  # why this match was selected, for the run's record
 
 
 class TargetResolutionError(RuntimeError):
@@ -186,6 +193,19 @@ class MCPTargetResolver:
             if isinstance(strategy, strategy_type):
                 return handler
         return None
+
+    @staticmethod
+    def _prefer_exact(matches: list[TargetMatch], text: str) -> list[TargetMatch]:
+        """The matches whose line is *text* and nothing more, or all if there is none."""
+        wanted = text.strip().casefold()
+        found = (
+            [match for match in matches if (match.text or '').strip().casefold() == wanted]
+            or [match for match in matches if is_line(match.text or '', text)]
+            or matches
+        )
+        if len(found) > 1:
+            log.warning(f"Text '{text}' is on the screen {len(found)} times, using the top left one")
+        return found
 
     @staticmethod
     def _select_by_sweep(matches, strategy, _reference_coords):
@@ -340,12 +360,14 @@ class MCPTargetResolver:
         if target.position:
             return TargetMatch(coordinates=tuple(target.position), confidence=1.0, method='position')
 
-        if not (target.image or target.text or target.icon):
+        if not (target.image or target.text or target.icon or target.cell):
             log.warning(f"Target has no valid resolution method: {target}")
             return None
         if not screenshot_base64:
-            raise TargetResolutionError("Screenshot data required for image/icon/text targets")
+            raise TargetResolutionError("Screenshot data required for image/icon/text/cell targets")
 
+        if target.cell:
+            return await self._resolve_cell_target(target.cell, target.label, screenshot_base64, offset_x, offset_y)
         if target.text and not (target.icon or target.image):
             return await self._resolve_text_target(target, screenshot_base64, offset_x, offset_y, reference_coords)
         return await self._resolve_image_target(target, screenshot_base64, offset_x, offset_y, reference_coords)
@@ -389,8 +411,6 @@ class MCPTargetResolver:
         Unlike ``find_icon``/``find_text`` this uses a model and so is intended
         for authoring/grounding, not for deterministic (no-LLM) replay.
         """
-        import asyncio
-
         from adare.config.server import LOCATE_MODE, LOCATE_URL
 
         if not LOCATE_URL:
@@ -480,19 +500,38 @@ class MCPTargetResolver:
         )
         locations = data.get("locations", [])
         if not locations:
-            log.warning(f"No match for {target_desc}")
+            log.warning(f"No match for {target_desc}{self._describe_near_miss(data)}")
             return None
 
         matches = self._build_image_matches(
             locations, data.get("similarities", []), data.get("sizes"), icon_base64, target
         )
+        for match, found_by in zip(matches, data.get("methods") or [], strict=False):
+            match.found_by = found_by
 
         # Set default strategy if none provided
         if target.strategy is None:
             target.strategy = BestConfidenceStrategy()
             log.info(f"No strategy specified for {target_desc}, using default BestConfidenceStrategy")
 
-        return self._apply_strategy_and_select(matches, target, reference_coords, target_desc, image_candidates=True)
+        selected = self._apply_strategy_and_select(
+            matches, target, reference_coords, target_desc, image_candidates=True
+        )
+        if selected and selected.evidence:
+            selected.evidence["image_sha256"] = hashlib.sha256(base64.b64decode(icon_base64)).hexdigest()
+        return selected
+
+    @staticmethod
+    def _describe_near_miss(data: dict[str, Any]) -> str:
+        """Where something similar is shown, for the message that nothing was found."""
+        near_miss = data.get("near_miss")
+        if not near_miss:
+            return ""
+        x, y = near_miss["location"]
+        return (
+            f". Most similar: {near_miss['similarity']:.0%} at ({x}, {y}). "
+            "If that is the icon, it looks different here: use a new crop from this screenshot"
+        )
 
     async def _resolve_icon_path(self, term: str) -> Path:
         """Path of the cached PNG of an icon-library term (extracted from the target on first use)."""
@@ -533,12 +572,10 @@ class MCPTargetResolver:
         for i, (x, y) in enumerate(locations):
             confidence = similarities[i] if i < len(similarities) else 0.8
             match = TargetMatch(coordinates=(x, y), confidence=confidence, method='image')
+            if sizes and i < len(sizes) and sizes[i]:
+                match.size = (int(sizes[i][0]), int(sizes[i][1]))
             if need_region:
-                size = None
-                if sizes and i < len(sizes) and sizes[i]:
-                    size = (int(sizes[i][0]), int(sizes[i][1]))
-                elif native:
-                    size = native
+                size = match.size or native
                 if size and size[0] > 0 and size[1] > 0:
                     w, h = size
                     match.region = (int(x) - w // 2, int(y) - h // 2, w, h)
@@ -584,11 +621,34 @@ class MCPTargetResolver:
 
         # Set default strategy if none provided
         if target.strategy is None:
-            target.strategy = TopLeftStrategy()
-            log.info("No strategy specified for text target, using default TopLeftStrategy")
+            target.strategy = default_strategy(target)
+        if isinstance(target.strategy, ExactTextStrategy):
+            matches = self._prefer_exact(matches, target.text)
 
         target_desc = f"text '{target.text}'"
         return self._apply_strategy_and_select(matches, target, reference_coords, target_desc)
+
+    async def _resolve_cell_target(
+        self, cell: Cell, label: str, screenshot_base64: str, offset_x: int, offset_y: int
+    ) -> TargetMatch | None:
+        """Find the place where the row and the column of *cell* cross."""
+        data = await self.mcp_client.call_tool("get_all_text", {"screenshot_base64": screenshot_base64})
+        texts = data.get("all_text", [])
+        try:
+            found = await asyncio.to_thread(find_cell, base64.b64decode(screenshot_base64), texts, cell)
+        except AmbiguousCellError as exc:
+            raise TargetResolutionError(f"{label}: {exc}") from exc
+        if found is None:
+            log.warning(f"No {label} on the screen")
+            return None
+        x, y = found.center[0] + offset_x, found.center[1] + offset_y
+        match = TargetMatch(coordinates=(x, y), confidence=1.0, method='cell', text=label)
+        match.found_by = 'grid' if found.box else 'texts'
+        if found.box:
+            left, top, right, bottom = found.box
+            match.region = (left + offset_x, top + offset_y, right - left, bottom - top)
+        log.info(f"Found {label} at {match.coordinates} by its {match.found_by}")
+        return match
 
     @staticmethod
     def _build_text_mcp_params(target, screenshot_base64, offset_x, offset_y, text_match):
@@ -688,6 +748,7 @@ class MCPTargetResolver:
                             f"beat the runner-up {max(others):.3f} by min_margin {margin:.3f}"
                         )
                         return None
+                selected_match.evidence = self._evidence(selected_match, matches)
                 selected_index = matches.index(selected_match) + 1
                 if selected_match.text:
                     log.info(
@@ -702,6 +763,20 @@ class MCPTargetResolver:
             log.error(f"Strategy selection failed for {target_desc}: {strategy_error}")
             log.error(f"Target strategy: {target.strategy}, Matches: {len(matches)}")
             return None
+
+    @staticmethod
+    def _evidence(selected: TargetMatch, matches: list[TargetMatch]) -> dict[str, Any]:
+        """What the run records about a match, so that a click can be judged later."""
+        others = [match.confidence for match in matches if match is not selected]
+        evidence = {
+            "similarity": round(float(selected.confidence), 4),
+            "found_by": selected.found_by,
+            "text": selected.text,
+            "size": list(selected.size) if selected.size else None,
+            "candidates": len(matches),
+            "runner_up": round(float(max(others)), 4) if others else None,
+        }
+        return {key: value for key, value in evidence.items() if value is not None}
 
     @staticmethod
     def _log_strategy_info(strategy, match_count):

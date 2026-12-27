@@ -51,7 +51,7 @@ VerifyFn = Callable[[str], Awaitable[tuple[bool, str]]]
 _DECOMPOSE_SYSTEM = """\
 You are a planner. Decompose a high-level goal for operating a computer through \
 its GUI into an ordered list of concrete SUB-GOALS. Each sub-goal is executed by \
-a separate agent that can only click, type, press keys and scroll — no terminal, \
+a separate agent that can only click, drag, type, press keys and scroll — no terminal, \
 no file access — and is verified from a screenshot by an independent checker.
 
 For each sub-goal provide:

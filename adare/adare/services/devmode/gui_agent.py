@@ -133,6 +133,7 @@ class GuiAgentMixin:
             VLMClient,
             run_acceptance_checks,
         )
+        from adare.backend.experiment.vlm.text_target import text_reader
         from adare.config.server import (
             AGENT_CHECKER_API_KEY,
             AGENT_CHECKER_BASE_URL,
@@ -277,6 +278,9 @@ class GuiAgentMixin:
             repair_client=repair_client,
             restart_vm=restart_vm,
         )
+        cv_server = getattr(ctx, 'mcp_server', None)
+        if cv_server and getattr(cv_server, 'server_url', None):
+            agent.read_texts = text_reader(cv_server.server_url)
 
         # Live per-step display (rich table + reasoning panel). Wired as an
         # agent progress sink and entered as a context manager around the run

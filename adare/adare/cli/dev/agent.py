@@ -226,14 +226,16 @@ def exec_dev_agent(arguments):
         # complete, non-interrupted run.
         playbook_path = str(exp.playbookfile) if exp is not None else r.playbook_path
         parse_ok = True
-        replay = None
+        replay = replays = None
         if playbook_path and Path(playbook_path).exists():
             parse_ok = _parse_validate(playbook_path)
             if want_replay and parse_ok and not interrupted:
-                replay = _verify_by_replay(api, session_id, playbook_path)
+                replays, replay = verify_by_replays(api, session_id, playbook_path, getattr(arguments, 'replays', 1))
             elif want_replay and interrupted:
                 print('Verification skipped — the run was interrupted (Ctrl-C).')
 
+        if playbook_path and parse_ok and Path(playbook_path).exists():
+            print_criteria(playbook_path, replays)
         replay_failed = replay is not None and not _replay_ok(replay)
         validation_failed = (not parse_ok) or replay_failed
 
@@ -420,6 +422,36 @@ def _verify_by_replay(api, session_id, playbook_path):
         print(f"⚠ Replay could not run: {msg}")
         return None
     return result.data
+
+
+def verify_by_replays(api, session_id, playbook_path, count):
+    """Replay up to *count* times, each from the baseline; stop at the first that fails.
+
+    Returns ``((worked, wanted), last replay)``, or ``(None, None)`` if none could run.
+    """
+    worked, last = 0, None
+    for number in range(1, count + 1):
+        if count > 1:
+            print(f'→ Replay {number} of {count}')
+        replay = _verify_by_replay(api, session_id, playbook_path)
+        if replay is None:
+            break
+        last = replay
+        if not _replay_ok(replay):
+            break
+        worked += 1
+    return ((worked, count), last) if last else (None, None)
+
+
+def print_criteria(playbook_path, replays):
+    """Say how reproducible the recorded playbook is."""
+    import yaml
+
+    from adare.backend.recording.criteria import assess
+
+    print('\nHow reproducible is it?')
+    for criterion in assess(yaml.safe_load(Path(playbook_path).read_text()), replays=replays):
+        print(f'  {criterion}')
 
 
 def _replay_ok(replay):

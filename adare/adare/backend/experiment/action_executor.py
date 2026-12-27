@@ -67,6 +67,8 @@ def _action_detail(action) -> str | None:
             value = getattr(target, attr, None)
             if value:
                 return f'target.{attr}={str(value)[:120]}'
+        if getattr(target, 'cell', None):
+            return f'target.{target.label[:120]}'
     return None
 
 

@@ -342,6 +342,7 @@ def register(cli, AliasedGroup, exec_with_error_printing):
         '(default: on). The playbook is always parse-checked regardless. '
         'No-op for a bare drive that records nothing.',
     )
+    @click.option('--replays', type=click.IntRange(1), default=1, help='How often --verify replays it (default: 1)')
     @click.option('--goal', help='Natural-language goal for the agent to accomplish')
     @click.option('--goal-file', type=click.Path(exists=True), help='Read the goal from a file')
     @click.option('-o', '--out', 'output', type=click.Path(), help='Record a replayable playbook to this path')
@@ -417,6 +418,7 @@ def register(cli, AliasedGroup, exec_with_error_printing):
         environment,
         keep,
         verify,
+        replays,
         goal,
         goal_file,
         output,
@@ -453,6 +455,7 @@ def register(cli, AliasedGroup, exec_with_error_printing):
             environment=environment,
             keep=keep,
             verify=verify,
+            replays=replays,
             goal=goal,
             goal_file=goal_file,
             output=output,
@@ -585,6 +588,38 @@ def register(cli, AliasedGroup, exec_with_error_printing):
             output_dir=output_dir,
         )
         exec_with_error_printing(exec_dev_mcp, args)
+
+    @dev.command(name='record')
+    @click.option('-s', '--session', 'session_id', default=None, help='Session id or name (auto-detected if only one)')
+    @click.option('-o', '--out', 'output', required=True, type=click.Path(dir_okay=False), help='The playbook to write')
+    @click.option('--goal', default='', help='What the session shows; written into the playbook')
+    @click.option('--verify/--no-verify', default=True, help='Replay the playbook from the state before the recording')
+    @click.option('--replays', type=click.IntRange(1), default=3, help='How often --verify replays it (default: 3)')
+    @click.option(
+        '--from',
+        'recording',
+        type=click.Path(exists=True, file_okay=False),
+        help='Convert an earlier recording again instead (needs no VM)',
+    )
+    def record(session_id, output, goal, verify, replays, recording):
+        """Work in the VM yourself; ADARE writes a playbook that repeats it.
+
+        Clicks, drags, scrolling, text and keys are logged outside the guest (QEMU only).
+        Targets become images, pauses become checks of what appeared. Afterwards the
+        playbook is replayed and rated. The raw recording holds everything you type,
+        also passwords.
+
+        \b
+        Examples:
+            adare dev record -o experiments/files/playbook.yml
+            adare dev record --from files_recording -o files.yml
+        """
+        from adare.cli.dev import exec_dev_record
+
+        args = SimpleNamespace(
+            session_id=session_id, output=output, goal=goal, verify=verify, replays=replays, recording=recording
+        )
+        exec_with_error_printing(exec_dev_record, args)
 
     # Add dev command aliases
     dev.add_alias('l', 'list')

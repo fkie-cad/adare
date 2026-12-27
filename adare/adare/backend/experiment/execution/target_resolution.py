@@ -17,6 +17,7 @@ import attrs
 from adare.backend.events.emitters import emit_action
 from adare.backend.experiment.screenshot_store import store_screenshot
 from adare.types.step_actions import ExecuteAction, FindAction
+from adare.types.targets import default_strategy
 
 from .base import ActionResult, get_target_info, serialize_target
 
@@ -56,6 +57,8 @@ class TargetResolutionExecutor:
         # Last screenshot a search ran on and the target it looked for (failure evidence, G8).
         self.last_screenshot_base64: str | None = None
         self.last_target = None
+        # How the most recent target was found (TargetMatch.evidence), None if it was not
+        self.last_evidence: dict | None = None
         # The frame the most recent target coordinates were found on: the effect check's
         # "before" frame (EffectProbe resets it when an action starts).
         self.resolution_frame: str | None = None
@@ -145,27 +148,18 @@ class TargetResolutionExecutor:
         # served from cache or via fresh CV - advance the counter either way.
         self.begin_resolution()
         self.last_target = target
+        self.last_evidence = None
 
         # Apply smart defaults if no strategy specified
         if target.strategy is None:
-            from adare.types.playbook import BestConfidenceStrategy, TopLeftStrategy
-
-            if target.image:
-                target.strategy = BestConfidenceStrategy()
-                log.debug("Applied default BestConfidence strategy for image target")
-            elif target.text:
-                target.strategy = TopLeftStrategy()
-                log.debug("Applied default TopLeft strategy for text target")
-            else:
-                target.strategy = TopLeftStrategy()
-                log.debug("Applied fallback TopLeft strategy for position target")
+            target.strategy = default_strategy(target)
 
         # Create and emit find step events
         find_action_id = f"find_step_{int(time.time() * 1000)}"
         find_step = None
 
         # Create target description (used for logging, whether events are emitted or not)
-        target_desc = target.image or target.text or f"position {target.position}" if target else "target"
+        target_desc = target.label if target else "target"
 
         # Determine explicit screenshot context if not provided
         if not action_context:
@@ -182,6 +176,8 @@ class TargetResolutionExecutor:
                 action_context = f"find_text_{safe_text}"
             elif target.position:
                 action_context = f"find_pos_{target.position[0]}_{target.position[1]}"
+            elif target.cell:
+                action_context = "find_cell"
             else:
                 action_context = "find_target"
 
@@ -297,6 +293,7 @@ class TargetResolutionExecutor:
     ):
         """Helper to process match result, applying offsets and emitting events."""
         execution_time = time.time() - start_time
+        self.last_evidence = match.evidence if match else None
 
         # Apply offset if target found and offset specified
         if match and hasattr(target, 'offset') and target.offset:
@@ -362,6 +359,9 @@ class TargetResolutionExecutor:
             # Include matched text for text-based targeting (shows what OCR actually detected)
             if match and match.text and match.method == 'text':
                 data['matched_text'] = match.text
+
+            if self.last_evidence:
+                data['match'] = self.last_evidence
 
             find_result = ActionResult(
                 success=success,
@@ -433,7 +433,10 @@ class TargetResolutionExecutor:
                 success=execution_success,
                 message=result.get('message', ''),
                 coordinates=(x, y),
-                data={'target': serialize_target(action.target)},
+                data={
+                    'target': serialize_target(action.target),
+                    **({'match': self.last_evidence} if self.last_evidence else {}),
+                },
             )
 
         except Exception as e:

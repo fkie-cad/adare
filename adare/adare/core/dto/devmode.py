@@ -8,6 +8,7 @@ enabling consistent interfaces across CLI, REST API, and Web UI.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -149,10 +150,33 @@ class DevSessionCleanupRequest:
 
 @dataclass
 class DevSessionRecordRequest:
-    """Request to record a dev session."""
+    """Request to record what a person does in a dev session, until ``Ctrl-C``."""
 
     session_id: str
+    output_file: Path  # the playbook
+    goal: str = ''
+    #: Called with each finished step (an ``adare.backend.recording.inputs.Gesture``)
+    on_gesture: Callable[[Any], None] | None = None
+    on_ready: Callable[[], None] | None = None
+
+
+@dataclass
+class DevRecordingConvertRequest:
+    """Request to turn an earlier recording into a playbook again (no VM needed)."""
+
+    recording: Path
     output_file: Path
+    goal: str = ''
+
+
+@dataclass
+class DevRecordingResult:
+    """The playbook made from a recording."""
+
+    playbook: Path
+    recording: Path
+    steps: int
+    notes: list[str]  # what a replay cannot repeat
 
 
 @dataclass

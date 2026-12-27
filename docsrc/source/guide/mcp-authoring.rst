@@ -32,6 +32,9 @@ The Grounding Model (CV-first, VL-record, no GPU)
   each ``screenshot()`` and decides where to click. ADARE performs the click and
   **crops the pre-click screenshot** into an ``image:`` target, plus captures
   OCR text.
+  The crop is as small as possible, but grows until no other place of the screen
+  looks like it. If the click is not its center, as at a screen edge, the target gets
+  an ``offset``; if several places are equal, it gets ``ClosestToStrategy``.
 - **During *replay*** there is **no LLM**: ADARE re-finds the saved crop with
   template matching (``find_icon``) and text with OCR (``find_text``), driving
   the same clicks deterministically.
@@ -124,6 +127,8 @@ Perception & control (over QMP)
   this to decide where to act; it is cached so the next ``click`` can crop a
   robust target around your point.
 - ``click(x, y, button)`` / ``double_click(x, y)`` — click at absolute pixels.
+- ``drag(x, y, to_x, to_y)`` — drag with the left button and drop; recorded with an
+  image for each end.
 - ``type(text)`` — type literal text into the focused field.
 - ``key(combo)`` — press a key or hotkey (e.g. ``enter``, ``ctrl+s``).
 - ``scroll(direction, amount)`` — scroll up/down.

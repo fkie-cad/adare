@@ -654,10 +654,21 @@ Session IDs are auto-detected when only one session is running; use ``-s <sessio
     * ``--goal TEXT`` / ``--goal-file PATH`` - The goal
     * ``-e, --environment NAME`` - Boot a fresh VM, drive it, tear it down (``--keep`` to leave it running)
     * ``-o, --out PATH`` / ``--as-experiment NAME`` - Record the playbook to a file / scaffold an experiment
+    * ``--replays INTEGER`` - How often the playbook is replayed to verify it (default: 1)
     * ``--plan`` - Decompose the goal into verified sub-goals with checkpoint backtracking
     * ``--ground`` - Auto-start the LocateAnything grounding server for precise clicks
     * ``--step, --interactive`` - Approve each action before it runs
     * ``--video`` - Record the run to ``run.mp4``
+
+``adare dev record``
+  Work in the VM yourself and get a playbook that repeats it (QEMU only). See
+  :ref:`dev-record`.
+
+  Options:
+    * ``-o, --out PATH`` - The playbook to write
+    * ``--goal TEXT`` - What the session shows; written into the playbook
+    * ``--no-verify`` / ``--replays INTEGER`` - Skip the replays, or how many (default: 3)
+    * ``--from DIR`` - Convert an earlier recording again instead (needs no VM)
 
 ``adare dev author``
   Author a playbook from human-written text steps (no LLM planner); LocateAnything

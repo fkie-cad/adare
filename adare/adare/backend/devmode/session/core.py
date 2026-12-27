@@ -140,9 +140,6 @@ class DevModeSessionCore:
         # Session-level log handler
         self.session_log_handler: logging.Handler | None = None
 
-        # Recording state
-        self.recorder: any | None = None  # SessionRecorder instance
-
     @contextmanager
     def _command_logger(self, command_name: str):
         """

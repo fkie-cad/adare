@@ -21,23 +21,21 @@ from typing import Any
 import yaml
 from PIL import Image
 
+from .crop_check import ClickCrop, choose_crop
 from .exceptions import PlaybookRecordingError
+from .text_target import target_by_text
 
 log = logging.getLogger(__name__)
 
-# Default crop box (pixels) captured around a click point for the image target.
-_CROP_W = 220
-_CROP_H = 90
-
-# Timeout (seconds) for the wait_until gate recorded before every click, so the
-# click only fires once its image target is actually present on screen.
+# Timeout (seconds) for the wait_until gate recorded before every click and drag, so it
+# only fires once its image target is actually present on screen.
 _CLICK_WAIT_TIMEOUT = 30.0
 
 # How long a replay waits for a generated ``verify:`` / step-boundary image to appear.
 _VERIFY_TIMEOUT = 5.0
 _STEP_DONE_TIMEOUT = 30.0
 # Recorded kinds whose effect gets a generated ``verify:``
-_VERIFIABLE = ('click', 'keyboard')
+_VERIFIABLE = ('click', 'drag', 'keyboard')
 
 
 def _slugify(text: str, *, max_len: int = 32) -> str:
@@ -45,42 +43,16 @@ def _slugify(text: str, *, max_len: int = 32) -> str:
     return slug[:max_len] or 'target'
 
 
-def crop_around(
-    screenshot_png_bytes: bytes,
-    x: int,
-    y: int,
-    *,
-    crop_w: int = _CROP_W,
-    crop_h: int = _CROP_H,
-) -> tuple[Image.Image, list[int]]:
-    """Crop a box centred on (x, y), clamped to the image; return (image, box).
-
-    Shared by the recorder (initial capture) and the self-heal path (re-crop
-    the same image target in place). Box is ``[left, top, right, bottom]``.
-    """
-    try:
-        img = Image.open(io.BytesIO(screenshot_png_bytes)).convert('RGB')
-    except (OSError, ValueError) as exc:
-        raise PlaybookRecordingError(f'Could not decode screenshot for crop: {exc}') from exc
-    w, h = img.size
-    left = max(0, min(w - 1, x - crop_w // 2))
-    top = max(0, min(h - 1, y - crop_h // 2))
-    right = min(w, left + crop_w)
-    bottom = min(h, top + crop_h)
-    box = [left, top, right, bottom]
-    return img.crop(box), box
-
-
 def crop_box(
     screenshot_png_bytes: bytes,
     box: tuple[float, float, float, float] | list[float],
-) -> tuple[Image.Image, list[int]]:
-    """Crop the exact ``[x1, y1, x2, y2]`` box, clamped to the image.
+) -> list[int]:
+    """The exact ``[x1, y1, x2, y2]`` box, clamped to the image.
 
     Used when a grounding backend (e.g. LocateAnything) returns a precise
     element bounding box, so the recorded image target is the tight icon crop
-    instead of the fixed :func:`crop_around` box. Returns ``(image, box)`` with
-    an integer ``[left, top, right, bottom]`` guaranteed to be non-empty.
+    instead of a box around the click. Returns an integer
+    ``[left, top, right, bottom]`` guaranteed to be non-empty.
     """
     try:
         img = Image.open(io.BytesIO(screenshot_png_bytes)).convert('RGB')
@@ -92,8 +64,7 @@ def crop_box(
     top = max(0, min(h - 1, int(round(y1))))
     right = max(left + 1, min(w, int(round(x2))))
     bottom = max(top + 1, min(h, int(round(y2))))
-    clamped = [left, top, right, bottom]
-    return img.crop(clamped), clamped
+    return [left, top, right, bottom]
 
 
 class PlaybookRecorder:
@@ -105,6 +76,7 @@ class PlaybookRecorder:
         *,
         settings: dict[str, Any] | None = None,
         goal: str = '',
+        source: str = 'a run of the GUI agent',
     ):
         self.playbook_path = Path(playbook_path)
         self.img_dir = self.playbook_path.parent / 'img'
@@ -113,11 +85,14 @@ class PlaybookRecorder:
 
         self._settings = settings or {'idle': 2.5, 'timeout': 1800}
         self._goal = goal
+        self._source = source
         self._actions: list[dict[str, Any]] = []
         self._meta: list[dict[str, Any]] = []
         self._tests: list[dict[str, Any]] = []
         self._variables: dict[str, Any] = {}
         self._step = 0
+        #: Targets of the last step: (target, its crop, the recorded point)
+        self._last_targets: list[tuple[dict[str, Any], ClickCrop, tuple[int, int]]] = []
 
     # -- rollback (for the planning orchestrator) ---------------------------
 
@@ -183,24 +158,67 @@ class PlaybookRecorder:
         x: int,
         y: int,
         slug: str,
-        crop_w: int = _CROP_W,
-        crop_h: int = _CROP_H,
         bbox: tuple[float, float, float, float] | list[float] | None = None,
-    ) -> tuple[str, list[int]]:
+    ) -> tuple[str, ClickCrop]:
         """Crop the click's image target and save it under ``img/``.
 
-        With ``bbox`` (a precise ``[x1, y1, x2, y2]`` from a grounding backend)
-        the crop is exactly that box; otherwise it is the fixed box centred on
-        (x, y). Returns the bare filename (as referenced by the playbook) and
-        the crop bounding box ``[left, top, right, bottom]`` for the sidecar.
+        The crop starts as ``bbox`` (a precise ``[x1, y1, x2, y2]`` from a
+        grounding backend) or a small box around (x, y), and grows while
+        another place of the screen looks like it. Returns the bare filename
+        (as referenced by the playbook) and the crop.
         """
-        if bbox is not None:
-            cropped, box = crop_box(screenshot_png_bytes, bbox)
-        else:
-            cropped, box = crop_around(screenshot_png_bytes, x, y, crop_w=crop_w, crop_h=crop_h)
+        element = crop_box(screenshot_png_bytes, bbox) if bbox is not None else None
+        try:
+            crop = choose_crop(screenshot_png_bytes, (x, y), element)
+        except ValueError as exc:
+            raise PlaybookRecordingError(f'Could not decode screenshot for crop: {exc}') from exc
         filename = f'step_{self._step:03d}_{slug}.png'
-        cropped.save(self.img_dir / filename)
-        return filename, box
+        (self.img_dir / filename).write_bytes(crop.png)
+        return filename, crop
+
+    def _image_target(self, filename: str, crop: ClickCrop, point: tuple[int, int]) -> dict[str, Any]:
+        """The playbook target that leads back to the recorded point."""
+        target: dict[str, Any] = {'image': filename}
+        if any(crop.offset):
+            target['offset'] = {'x': crop.offset[0], 'y': crop.offset[1]}
+        if not crop.unique:
+            # Several places look like this: take the one where it was recorded
+            target['strategy'] = {'ClosestToStrategy': dict(zip('xy', crop.center, strict=True))}
+        self._last_targets.append((target, crop, point))
+        return target
+
+    @property
+    def unclear(self) -> bool:
+        """Whether text would help: another place looks like a target of the last step."""
+        return any(crop.unclear for _, crop, _ in self._last_targets)
+
+    def use_texts(self, png: bytes, texts: list[dict[str, Any]]) -> None:
+        """Use the *texts* of the recorded screen *png* for the unclear targets of the last step."""
+        for target, crop, point in self._last_targets:
+            if not crop.unclear or not (change := target_by_text(png, point, texts)):
+                continue
+            image = target['image']
+            gate = self._actions[-2]['wait_until']['condition'] if len(self._actions) > 1 else {}
+            if gate.get('exists') == {'image': image}:
+                gate['exists'] = {
+                    key: dict(v) if isinstance(v, dict) else v for key, v in change.items() if key != 'offset'
+                }
+            target.clear()
+            target.update(change)
+            self._meta[-1].setdefault('by_text', {})[image] = change
+
+    def _add_gate(self, step: int, filename: str, describe: str, action: str, timeout: float) -> None:
+        """Wait for the image of the next *action*, so that it does not go into the void."""
+        self._actions.append(
+            {
+                'wait_until': {
+                    'condition': {'exists': {'image': filename}},
+                    'timeout': timeout,
+                    'description': f'wait for {describe} before {action}',
+                }
+            }
+        )
+        self._meta.append({'step': step, 'kind': f'wait_before_{action}', 'image': filename, 'describe': describe})
 
     # -- recording API ------------------------------------------------------
 
@@ -214,47 +232,31 @@ class PlaybookRecorder:
         button: str = 'left',
         double: bool = False,
         bbox: tuple[float, float, float, float] | list[float] | None = None,
+        wait: float = _CLICK_WAIT_TIMEOUT,
     ) -> None:
         """Record a click as an image-targeted ``ClickAction``.
 
         When ``bbox`` is supplied (a precise element box from a grounding
         backend such as LocateAnything) the recorded image target is that exact
-        crop; otherwise the fixed box centred on (x, y) is used. Either way the
+        crop; otherwise a small box around (x, y) is used. Either way the
         target replays deterministically through the CV matcher — no model is
-        needed at replay time.
+        needed at replay time. The target's offset leads from the crop's centre
+        to (x, y), which differ at a screen edge (see :mod:`.crop_check`).
         """
         slug = _slugify(describe)
         # The wait gate is its own step and precedes the click, so the click's
         # image filename is numbered against the click step below.
+        self._last_targets = []
         wait_idx = self._next_index()
         idx = self._next_index()
-        filename, box = self._save_crop(screenshot_png_bytes, x, y, slug, bbox=bbox)
-
-        # Gate the click on its target actually being present, removing the
-        # "click into the void" race: wait for the same image crop first.
-        self._actions.append(
-            {
-                'wait_until': {
-                    'condition': {'exists': {'image': filename}},
-                    'timeout': _CLICK_WAIT_TIMEOUT,
-                    'description': f'wait for {describe} before click',
-                }
-            }
-        )
-        self._meta.append(
-            {
-                'step': wait_idx,
-                'kind': 'wait_before_click',
-                'image': filename,
-                'describe': describe,
-            }
-        )
+        filename, crop = self._save_crop(screenshot_png_bytes, x, y, slug, bbox=bbox)
+        self._add_gate(wait_idx, filename, describe, 'click', wait)
 
         click_type = 'double' if double else button
         self._actions.append(
             {
                 'click': {
-                    'target': {'image': filename},
+                    'target': self._image_target(filename, crop, (x, y)),
                     'type': click_type,
                     'description': describe,
                 }
@@ -265,7 +267,8 @@ class PlaybookRecorder:
             'kind': 'click',
             'image': filename,
             'coords': [x, y],
-            'crop_box': box,
+            'crop_box': crop.box,
+            'lookalike': round(crop.lookalike, 3),
             'describe': describe,
             'click_type': click_type,
         }
@@ -273,6 +276,33 @@ class PlaybookRecorder:
             meta['grounding'] = 'locate_anything'
             meta['element_bbox'] = [float(v) for v in bbox]
         self._meta.append(meta)
+
+    def record_drag(
+        self,
+        screenshot_png_bytes: bytes,
+        start: tuple[int, int],
+        end: tuple[int, int],
+        describe: str,
+        to_describe: str = '',
+        *,
+        wait: float = _CLICK_WAIT_TIMEOUT,
+    ) -> None:
+        """Record a drag from *start* to *end*, both as images like the target of a click.
+
+        Both come from the screen before the drag, on which a replay looks for them too.
+        """
+        self._last_targets = []
+        wait_idx, idx = self._next_index(), self._next_index()
+        body, meta = {}, {}
+        for side, point, words in (('src', start, describe), ('dst', end, to_describe)):
+            filename, crop = self._save_crop(screenshot_png_bytes, *point, f'{side}_{_slugify(words)}')
+            body[side] = self._image_target(filename, crop, point)
+            meta[side] = {'image': filename, 'coords': list(point), 'crop_box': crop.box}
+            meta[side]['lookalike'] = round(crop.lookalike, 3)
+        self._add_gate(wait_idx, body['src']['image'], describe, 'drag', wait)
+        description = f'{describe} to {to_describe}' if to_describe else describe
+        self._actions.append({'drag': {**body, 'description': description}})
+        self._meta.append({'step': idx, 'kind': 'drag', 'describe': description, **meta})
 
     def record_type(self, text: str, describe: str = '') -> None:
         idx = self._next_index()
@@ -332,13 +362,22 @@ class PlaybookRecorder:
 
     # -- generated checks ---------------------------------------------------
 
-    def attach_effect(self, before_png: bytes, after_png: bytes, confirm_png: bytes | None = None) -> bool:
+    def attach_effect(
+        self,
+        before_png: bytes,
+        after_png: bytes,
+        confirm_png: bytes | None = None,
+        *,
+        timeout: float = _VERIFY_TIMEOUT,
+        hovered: tuple[int, int] | None = None,
+    ) -> bool:
         """Give the last recorded click/keyboard step a ``verify:`` from the screen it produced.
 
         The changed region between ``before_png`` (the screen the step was recorded on) and
         ``after_png`` is cropped and emitted as ``verify: {exists: {image: ...}}``, so replay
         proves the step had the effect it had while recording. ``confirm_png`` (a frame a
-        moment later) rules out regions still changing. Returns whether a verify was added.
+        moment later) rules out regions still changing. ``hovered`` is where the pointer has gone since:
+        a highlight there is no effect. Returns whether a verify was added.
         """
         from .effect_verify import derive_effect_crop
 
@@ -349,7 +388,7 @@ class PlaybookRecorder:
         meta = self._meta[-1] if self._meta else {}
         if 'verify' in body:
             return False
-        crop, reason = derive_effect_crop(before_png, after_png, confirm_png)
+        crop, reason = derive_effect_crop(before_png, after_png, confirm_png, hovered)
         if crop is None:
             meta['verify_skipped'] = reason
             log.debug('No generated verify for step %s: %s', meta.get('step'), reason)
@@ -357,7 +396,7 @@ class PlaybookRecorder:
         filename = f'step_{meta.get("step", self._step):03d}_effect.png'
         (self.img_dir / filename).write_bytes(crop.png)
         body['verify'] = {'exists': {'image': filename}}
-        body['verify_timeout'] = _VERIFY_TIMEOUT
+        body['verify_timeout'] = timeout
         meta.update(verify_image=filename, verify_box=crop.box, verify_generated=True)
         return True
 
@@ -442,9 +481,9 @@ class PlaybookRecorder:
         doc['actions'] = self._actions
         if self._tests:
             doc['tests'] = self._tests
-        header = ''
+        header = f'# Generated by ADARE from {self._source}.\n'
         if self._goal:
-            header = f'# Generated by the ADARE GUI agent.\n# Goal: {self._goal}\n'
+            header += f'# Goal: {self._goal}\n'
         return header + yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)
 
     def finalize(self) -> Path:

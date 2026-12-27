@@ -1,0 +1,144 @@
+"""Choose the crop of a recorded click so that a replay clicks the same point.
+
+A replay finds the crop on the screen and clicks its center plus the target's offset. That repeats
+the recorded click only if the crop shows one place of the screen and the offset leads from its
+center to the clicked point (at a screen edge the crop cannot be centered on the click).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
+
+#: A second place this similar (0-1) may win a replay as soon as the screen changes a little
+LOOKALIKE = 0.9
+#: ... unless a detail of 5x5 pixels differs by this many brightness levels, like the number in a file name
+_DETAIL = 40
+_MAX_COMPARED = 200
+#: Below this deviation of its pixels a crop shows nothing
+_MIN_CONTRAST = 2.0
+#: Shifts of the crop by up to this many pixels are the same place
+_SAME_PLACE = 12
+#: (width, height) of the crops to try. Small ones first: they hold less that changes, like a clock next
+#: to a tray icon. Wider before higher: what tells rows of a list apart is beside the click.
+_SIZES = ((64, 64), (128, 64), (220, 64), (330, 64), (220, 128), (330, 200), (480, 320))
+
+
+@dataclass
+class ClickCrop:
+    """The crop to search in a replay, and where to click from its center."""
+
+    png: bytes
+    box: list[int]  # [left, top, right, bottom] in screen pixels
+    offset: tuple[int, int]
+    lookalike: float  # similarity of the most similar other place on the recorded screen
+    copies: bool  # a lookalike differs in no detail either
+    apart: bool  # no lookalike overlaps the crop so much that a search takes both for one place
+    #: The place itself has a copy; if the crop is unique, then only by what is around the place
+    repeats: bool = False
+
+    @property
+    def unclear(self) -> bool:
+        """Whether a text identifies the place better than this picture."""
+        return self.repeats or self.lookalike >= LOOKALIKE
+
+    @property
+    def unique(self) -> bool:
+        """Whether a search can tell the place from all others."""
+        return self.lookalike < LOOKALIKE or not self.copies
+
+    @property
+    def center(self) -> tuple[int, int]:
+        return _center(self.box)
+
+
+def choose_crop(screenshot_png: bytes, point: tuple[int, int], element: list[int] | None = None) -> ClickCrop:
+    """The smallest crop around *point* (or around the box *element*) that shows only one place of the screen.
+
+    A crop without lookalikes is better than one that differs from them in a detail. If there is neither
+    (say, an empty cell of a table), ``unique`` is false and the crop is the smallest one whose
+    lookalikes are at least apart, so that a search reports each of them.
+    """
+    import cv2
+    import numpy as np
+
+    screen = cv2.imdecode(np.frombuffer(screenshot_png, np.uint8), cv2.IMREAD_COLOR)
+    if screen is None:
+        raise ValueError('cannot decode screenshot')
+    crops: list[ClickCrop] = []
+    for box in _boxes(point, element, screen.shape[1], screen.shape[0]):
+        crop = _crop(screen, point, box)
+        crop.repeats = not (crops[0] if crops else crop).unique
+        if crop.lookalike < LOOKALIKE:
+            return crop
+        crops.append(crop)
+    if distinct := next((crop for crop in crops if crop.unique), None):
+        return distinct
+    log.warning('Click at %s: other places of the screen look like its crop', point)
+    return next((crop for crop in crops if crop.apart), crops[0])
+
+
+def _boxes(point: tuple[int, int], element: list[int] | None, width: int, height: int) -> list[list[int]]:
+    """The boxes to try, smallest first, cut off at the screen edges."""
+    boxes = [element] if element else []
+    left, top, right, bottom = element or (*point, *point)
+    x, y = (left + right) // 2, (top + bottom) // 2
+    for w, h in _SIZES:
+        w, h = max(w, right - left), max(h, bottom - top)
+        box = [max(0, x - w // 2), max(0, y - h // 2), min(width, x - w // 2 + w), min(height, y - h // 2 + h)]
+        if box not in boxes:
+            boxes.append(box)
+    return boxes
+
+
+def _crop(screen, point: tuple[int, int], box: list[int]) -> ClickCrop:
+    import cv2
+
+    left, top, right, bottom = box
+    picture = screen[top:bottom, left:right]
+    ok, encoded = cv2.imencode('.png', picture)
+    if not ok:
+        raise ValueError('cannot encode crop')
+    scores = cv2.matchTemplate(screen, picture, cv2.TM_CCOEFF_NORMED)
+    if picture.std(axis=(0, 1)).max() < _MIN_CONTRAST:
+        scores[:] = 1  # nothing to recognize
+    _around(scores, left, top, _SAME_PLACE, _SAME_PLACE)[:] = 0
+    near = _around(scores, left, top, (right - left) // 2, (bottom - top) // 2)
+    x, y = _center(box)
+    return ClickCrop(
+        png=encoded.tobytes(),
+        box=box,
+        offset=(point[0] - x, point[1] - y),
+        copies=_has_copy(screen, picture, scores),
+        lookalike=min(max(float(scores.max()), 0.0), 1.0),
+        apart=float(near.max()) < LOOKALIKE,
+    )
+
+
+def _has_copy(screen, picture, scores) -> bool:
+    """Whether a place of *scores* from LOOKALIKE differs from *picture* in no detail."""
+    import cv2
+    import numpy as np
+
+    rows, columns = np.nonzero((scores >= LOOKALIKE) & (scores == cv2.dilate(scores, np.ones((9, 9), np.uint8))))
+    if len(rows) > _MAX_COMPARED:
+        return True
+    height, width = picture.shape[:2]
+    for x, y in zip(columns, rows, strict=True):
+        difference = cv2.absdiff(screen[y : y + height, x : x + width], picture).astype(np.float32)
+        if cv2.blur(difference, (5, 5)).max() < _DETAIL:
+            return True
+    return False
+
+
+def _around(scores, x: int, y: int, dx: int, dy: int):
+    """The part of *scores* up to *dx*, *dy* from (x, y)."""
+    return scores[max(0, y - dy) : y + dy + 1, max(0, x - dx) : x + dx + 1]
+
+
+def _center(box: list[int]) -> tuple[int, int]:
+    """The point a search reports for a match at *box*."""
+    left, top, right, bottom = box
+    return left + (right - left) // 2, top + (bottom - top) // 2

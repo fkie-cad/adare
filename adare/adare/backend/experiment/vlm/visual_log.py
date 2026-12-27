@@ -19,10 +19,11 @@ def annotate_click_png(png: bytes, action: AgentAction, index: int) -> bytes:
     Draws the grounded crop box (green, what was found/recorded), the
     executed click point (red crosshair), and — when LocateAnything moved
     the click — the model's original point (orange) with a line to the final
-    point. Returns the input bytes unchanged for non-click actions or on any
+    point. A drag also gets a line to its end point. Returns the input bytes
+    unchanged for actions without a point or on any
     rendering error, so the visual log never breaks the run.
     """
-    if action.kind not in (A.CLICK, A.DOUBLE_CLICK) or action.x is None:
+    if action.kind not in A.POINTED or action.x is None:
         return png
     try:
         with Image.open(io.BytesIO(png)) as im:
@@ -45,7 +46,12 @@ def annotate_click_png(png: bytes, action: AgentAction, index: int) -> bytes:
         draw.line([cx, cy - 11, cx, cy + 11], fill=red, width=3)
         draw.ellipse([cx - 5, cy - 5, cx + 5, cy + 5], outline=red, width=2)
 
-        label = f'#{index} {action.kind} ({cx},{cy})'
+        if action.kind == A.DRAG:
+            start, end = action.drag_ends
+            draw.line([start, end], fill=red, width=3)
+            _mark(draw, *end, red, r=10)
+
+        label = f'#{index} {action.kind} {action.where}'
         if action.vlm_point and action.vlm_point != (cx, cy):
             label += f'  [grounded from {action.vlm_point}]'
         if action.describe:

@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 # Action kinds the model may emit.
 CLICK = 'click'
 DOUBLE_CLICK = 'double_click'
+DRAG = 'drag'
 TYPE = 'type'
 KEY = 'key'
 SCROLL = 'scroll'
@@ -29,7 +30,10 @@ DONE = 'done'
 STEP_DONE = 'step_done'
 RESTART_VM = 'restart_vm'
 
-_KINDS = {CLICK, DOUBLE_CLICK, TYPE, KEY, SCROLL, WAIT, NOTE, DONE, STEP_DONE, RESTART_VM}
+#: Actions at a point of the screen (``x``, ``y``)
+POINTED = (CLICK, DOUBLE_CLICK, DRAG)
+
+_KINDS = {*POINTED, TYPE, KEY, SCROLL, WAIT, NOTE, DONE, STEP_DONE, RESTART_VM}
 
 # The human-readable schema handed to the model in the system prompt.
 ACTION_SCHEMA_DOC = """\
@@ -40,6 +44,9 @@ action. Fields depend on "action":
    "button": "left|right", "describe": "<what you are clicking, in words>"}
   {"reasoning": "...", "action": "double_click", "x": <int>, "y": <int>,
    "describe": "..."}
+  {"reasoning": "...", "action": "drag", "x": <int>, "y": <int>,
+   "to_x": <int>, "to_y": <int>, "describe": "<what you drag, in words>",
+   "to_describe": "<where you drop it>"}
   {"reasoning": "...", "action": "type", "text": "<text to type>",
    "describe": "<the field being filled>"}
   {"reasoning": "...", "action": "key", "combo": "<e.g. enter, tab, ctrl+a>",
@@ -57,6 +64,10 @@ action. Fields depend on "action":
 Use "step_done" when the CURRENT sub-goal is satisfied (more sub-goals may
 follow); use "done" only when the WHOLE goal is complete. When no sub-goal is
 named, treat "step_done" and "done" the same.
+
+Use "drag" to move something with the left button held down: files onto folders,
+sliders, window borders, or to select text. Start on the item itself, end inside
+the drop target, and check on the next screenshot that it worked.
 
 Use "restart_vm" ONLY when the screen is persistently unresponsive across
 several steps or you suspect the VM is under-resourced (e.g. the guest agent /
@@ -79,6 +90,10 @@ class AgentAction:
     x: int | None = None
     y: int | None = None
     button: str = 'left'
+    # drag: from (x, y) to here
+    to_x: int | None = None
+    to_y: int | None = None
+    to_describe: str = ''
     # type
     text: str | None = None
     # key
@@ -105,6 +120,20 @@ class AgentAction:
     # override (only set when locate_click actually moved x/y). Kept so the
     # visual step log can show where the click was moved FROM -> TO.
     vlm_point: tuple[int, int] | None = None
+
+    @property
+    def drag_ends(self) -> tuple[tuple[int, int], tuple[int, int]]:
+        """Where a drag starts and ends."""
+        if self.x is None or self.y is None or self.to_x is None or self.to_y is None:
+            raise VLMError(f'{self.kind} action without a start and an end')
+        return (self.x, self.y), (self.to_x, self.to_y)
+
+    @property
+    def where(self) -> str:
+        """The point(s) of the action for people to read, or an empty string."""
+        if self.kind == DRAG:
+            return '{} -> {}'.format(*self.drag_ends)
+        return f'({self.x}, {self.y})' if self.kind in POINTED and self.x is not None else ''
 
 
 def _extract_json_object(reply: str) -> dict[str, Any]:
@@ -180,6 +209,16 @@ def parse_point(obj: dict[str, Any], what: str, width: int, height: int, coord_s
     return _scale_coord(x, width, coord_space), _scale_coord(y, height, coord_space)
 
 
+def _parse_drag(action: AgentAction, obj: dict[str, Any], width: int, height: int, coord_space: str) -> None:
+    action.x, action.y = parse_point(obj, 'start of the drag action', width, height, coord_space)
+    end = {'x': obj.get('to_x'), 'y': obj.get('to_y')}
+    action.to_x, action.to_y = parse_point(end, 'end of the drag action (to_x, to_y)', width, height, coord_space)
+    if (action.x, action.y) == (action.to_x, action.to_y):
+        raise VLMError(f'drag action ends where it starts: {obj!r}')
+    action.to_describe = str(obj.get('to_describe', ''))
+    action.describe = action.describe or 'item'
+
+
 def parse_action(
     reply: str,
     *,
@@ -210,6 +249,8 @@ def parse_action(
     if kind in (CLICK, DOUBLE_CLICK):
         action.x, action.y = parse_point(obj, f'{kind} action', screen_width or 1, screen_height or 1, coord_space)
         action.button = str(obj.get('button', 'left')).lower()
+    elif kind == DRAG:
+        _parse_drag(action, obj, screen_width or 1, screen_height or 1, coord_space)
     elif kind == TYPE:
         action.text = str(obj.get('text', ''))
     elif kind == KEY:
@@ -226,11 +267,9 @@ def parse_action(
             raise VLMError(f'scroll action has non-numeric amount ({amount!r}): {obj!r}') from exc
     elif kind == WAIT:
         action.until_describe = str(obj.get('until_describe', '')) or None
-    elif kind == DONE:
+    elif kind in (DONE, STEP_DONE):
         action.summary = str(obj.get('summary', ''))
-    elif kind == STEP_DONE:
-        action.summary = str(obj.get('summary', ''))
-        action.step_done = True
+        action.step_done = kind == STEP_DONE
     elif kind == RESTART_VM:
         # "reason" is folded into describe/reasoning for the step log; memory_mb
         # is optional and only coerced when present (a bad value is repairable).

@@ -87,7 +87,29 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
 - `make smoke-live DESKTOP=1` also checks screen tests, background commands, loops and `stop:` in
   parallel runs on a real VM.
 
+- `ADARE_ICON_SEARCH=verified` selects a new icon search (off by default, it changes clicks). It
+  checks every hit at full resolution, tells apart icons that differ in a badge only, finds symbols of
+  one color in any theme and sizes between the old steps, and names the most similar place when it
+  finds nothing. `adare-cv-server/scripts/icon_search_compare.py` shows what it changes for your runs.
+- `adare dev record`: work in a QEMU VM yourself and get a playbook that finds its targets and waits by itself.
+  It is replayed three times and rated; `--from` converts a recording again. It replaces recorder code that no
+  command reached and that could not read the log of current QEMU versions.
+- Targets can be a cell of a table or spreadsheet: `cell: {row: "report.pdf", column: "Size"}` or
+  `cell: {row: 7, column: B}`. It is found after scrolling, moving and resizing, and the step fails if it is unclear.
+  Recorder and agent use it by themselves.
+- Recorded clicks on places that look alike (rows, checkboxes, empty cells) use the text on them or in their
+  line (for icons, the name below) instead of the position, so they still hit after a list scrolled (`dev record`, `dev agent`, `dev mcp`).
+- `adare dev agent` rates its playbook in the same way; `--replays N` replays it several times.
+- The GUI agent and `adare dev mcp` can drag and drop. A recorded drag has an image for each end, waits for
+  its start to appear and checks the effect that it had while recording.
+- Runs record how the target of a click was found (`match` in the action's result and the forensic log):
+  similarity, search method, size on the screen, number of candidates, runner-up and the image's SHA-256.
+- `make bench` measures where ADARE clicks and how long it takes, on drawn screens with known answers:
+  image search and record -> replay. `--screenshots` adds the screenshots of your own runs.
+
 ### Changed
+- A text target without a strategy prefers a line that is exactly the text: `Open` no longer clicks
+  `Open Recent` above it. Playbooks change only where both are on the screen.
 - Identical screenshots of a run share one file on disk (hard links); names and format are unchanged.
   The disk usage pages count such files once.
 - Linux guests mount the shared folder as soon as their network is up instead of after 5 s.
@@ -109,6 +131,16 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   used by login and downloads, is now declared.
 
 ### Fixed
+- Recorded `verify:` images show something new: the recorder could pick the empty place that a list left
+  behind, which no replay finds, or a place that was already on the screen before the step.
+- Clicks recorded by the GUI agent and `adare dev mcp` near a screen edge replayed up to 90 px off, because
+  the image is cut off there and the replay clicked its center. The target now has an `offset`. Recorded
+  images are smaller, and grow until no other place of the screen looks like them. Record existing agent
+  playbooks again if they click near an edge.
+- A drag that failed on the way left the mouse button pressed in a QEMU guest; it is now always released.
+- The documentation used `coordinates:` for targets at a fixed position; the field is `position:`.
+- Image search could take up to a minute for images with little structure; removing overlapping matches is
+  about 30x faster, with the same result.
 - The run log says that a `stop:` halted the playbook; it said "continuing". Same for `continue:`.
 - Stopping a VM no longer freezes the client; a second Ctrl-C and the confirmation of a guest's
   shutdown dialog work during the wait. Slow guest-agent calls no longer block it either.

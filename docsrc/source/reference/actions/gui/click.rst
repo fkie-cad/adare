@@ -35,7 +35,7 @@ Usage Examples
    actions:
      - click:
          target:
-           coordinates: [150, 300]
+           position: [150, 300]
          description: "Click at specific location"
 
 Parameters
@@ -108,7 +108,8 @@ Target Options
 
 - ``image``: Path to reference image with optional ``confidence`` (0.0-1.0)
 - ``text``: Text to find with optional ``text_match`` configuration
-- ``coordinates``: [x, y] pixel coordinates
+- ``cell``: ``{row, column}`` of a table or spreadsheet, see `Clicking a Cell`_
+- ``position``: [x, y] pixel coordinates
 - ``strategy``: Selection strategy when multiple matches found (SweepStrategy, BestConfidenceStrategy, etc.)
 - ``use_cache``: bool, default unset (auto-reuse) - a match cached by an earlier
   target resolution (e.g. a ``wait_until`` check) on an identical target (same
@@ -360,9 +361,14 @@ The ``max_distance`` parameter (in pixels):
 
 - ``SweepStrategy``: Select nth occurrence in reading order (top-to-bottom, left-to-right)
 - ``BestConfidenceStrategy``: Select match with highest confidence score (default for images)
-- ``TopLeftStrategy``: Select top-left match (default for text)
+- ``TopLeftStrategy``: Select top-left match
 - ``TopRightStrategy``, ``BottomLeftStrategy``, ``BottomRightStrategy``: Corner-based selection
 - ``LargestStrategy``, ``SmallestStrategy``: Select by bounding box area
+
+**Text without a strategy:** a line that is exactly the text wins over a longer line that contains it, so
+``text: "Open"`` clicks *Open* and not *Open Recent* above it. Without such a line, any line that contains
+the text counts. Of several, the top left one is clicked, and the log warns about it. If only the exact
+line may be clicked, use ``text: "^Open$"`` with ``text_match: {mode: regex}``.
 
 **Example with SweepStrategy:**
 
@@ -376,6 +382,36 @@ The ``max_distance`` parameter (in pixels):
              SweepStrategy:
                index: 2
          description: "Click the second occurrence of Documents"
+
+Clicking a Cell
+---------------
+
+``cell`` clicks where a row and a column cross. It still finds the cell after the table was scrolled, moved,
+or its columns were resized:
+
+.. code-block:: yaml
+
+   actions:
+     - click:
+         target:
+           cell: {row: "report.pdf", column: "Size"}
+         description: "Click the size of report.pdf"
+     - click:
+         target:
+           cell: {row: 7, column: B}
+         description: "Click B7 in the spreadsheet"
+
+- ``row`` is a text in the row and ``column`` the header above. Each has to be the whole line and to be on
+  the screen once; if there are several, the step fails with an error. The click goes to the middle of the
+  header in the height of the row text; ``offset`` moves it.
+- With a number as row and capital letters as column, ADARE reads the headers of the spreadsheet together
+  with its grid lines, and clicks the middle of the cell. It needs three visible rows and columns, and does not
+  click if the headers beside a letter or number do not confirm it. This can happen for the last visible column.
+- The cell has to be visible: scroll first. Put names that YAML reads as yes/no in quotes (``"NO"``, ``"ON"``).
+
+.. note::
+
+   Playbooks with ``cell`` need this version of ADARE or a newer one.
 
 Reusing a wait_until Match (Performance)
 -----------------------------------------

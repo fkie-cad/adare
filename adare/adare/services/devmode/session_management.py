@@ -1,7 +1,7 @@
 """
 Session management mixin for DevMode service.
 
-Handles session lifecycle: start, resume, stop, record, list, get_state, cleanup.
+Handles session lifecycle: start, resume, stop, list, get_state, cleanup.
 """
 
 import asyncio
@@ -23,7 +23,6 @@ from adare.core.dto.devmode import (
     DevSessionInfo,
     DevSessionListItem,
     DevSessionListRequest,
-    DevSessionRecordRequest,
     DevSessionStartRequest,
     DevSessionStateRequest,
     DevSessionStopRequest,
@@ -460,71 +459,6 @@ class SessionManagementMixin:
         except (RuntimeError, SQLAlchemyError, OSError, asyncio.CancelledError) as e:
             log.error(f"Error stopping dev session: {e}", exc_info=True)
             return Result.fail("INTERNAL_ERROR", f"Unexpected error: {str(e)}", ["Check logs for details"])
-
-    def record_session(self, request: DevSessionRecordRequest) -> Result[bool]:
-        """
-        Start recording a dev session.
-
-        Args:
-            request: DevSessionRecordRequest
-
-        Returns:
-            Result[bool]
-        """
-        try:
-            # Check session exists
-            if not self._db_api.session_exists(request.session_id):
-                return Result.fail("SESSION_NOT_FOUND", f"Session '{request.session_id}' not found")
-
-            # Get or restore session
-            session = asyncio.run(self._manager.get_or_restore_session(request.session_id))
-            if not session:
-                return Result.fail("SESSION_RESTORE_FAILED", "Failed to restore session")
-
-            if not session.is_running:
-                return Result.fail("SESSION_NOT_RUNNING", "Session must be running to record")
-
-            # Start recording
-            result = asyncio.run(session.start_recording(request.output_file))
-            if not result.success:
-                return Result.fail(
-                    result.error.code if result.error else "RECORD_START_FAILED",
-                    result.error.message if result.error else "Failed to start recording (check logs)",
-                )
-
-            return Result.ok(True)
-
-        except (RuntimeError, SQLAlchemyError, OSError) as e:
-            log.error(f"Error starting recording: {e}", exc_info=True)
-            return Result.fail("INTERNAL_ERROR", str(e))
-
-    def stop_recording_session(self, session_id: str) -> Result[bool]:
-        """
-        Stop recording a dev session.
-
-        Args:
-            session_id: Session ID
-
-        Returns:
-            Result[bool]
-        """
-        try:
-            # Get or restore session (should be in memory if we are same process)
-            session = asyncio.run(self._manager.get_or_restore_session(session_id))
-            if not session:
-                return Result.fail("SESSION_NOT_FOUND", "Session not found")
-
-            result = asyncio.run(session.stop_recording())
-            if not result.success:
-                return Result.fail(
-                    result.error.code if result.error else "RECORD_STOP_FAILED",
-                    result.error.message if result.error else "Failed to stop recording",
-                )
-
-            return Result.ok(True)
-        except (RuntimeError, SQLAlchemyError, OSError) as e:
-            log.error(f"Error stopping recording: {e}", exc_info=True)
-            return Result.fail("INTERNAL_ERROR", str(e))
 
     def list_sessions(self, request: DevSessionListRequest) -> Result[list[DevSessionListItem]]:
         """

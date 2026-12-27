@@ -1,66 +1,77 @@
-"""
-CLI command handlers for dev mode recording.
+"""CLI handler for ``adare dev record``: work in the VM yourself, ADARE writes the playbook."""
 
-Provides exec_* functions for:
-- Session recording (capture user interactions to playbook)
-"""
-
-import logging
-import time
 from pathlib import Path
 
 from adare.api import AdareAPI
 from adare.cli.dev._helpers import _resolve_session_id
-from adare.cli.utils import get_project_path, handle_api_error
-from adare.console import print_error_message, print_success_message
-from adare.core.dto.devmode import DevSessionRecordRequest
-
-log = logging.getLogger(__name__)
+from adare.cli.dev.agent import (
+    _create_verify_baseline,
+    _delete_verify_baseline,
+    _parse_validate,
+    _resolve_project_directory,
+    print_criteria,
+    verify_by_replays,
+)
+from adare.cli.utils import handle_api_error
+from adare.console import print_success_message
+from adare.core.dto.devmode import DevRecordingConvertRequest, DevSessionRecordRequest
 
 
 def exec_dev_record(arguments):
-    """
-    Record user interactions in a dev session.
-
-    Args:
-        arguments: Parsed arguments
-    """
-    project_directory = get_project_path(arguments)
-    session_id = _resolve_session_id(getattr(arguments, 'session_id', None), project_directory)
-    output_file = Path(getattr(arguments, 'output', 'playbook.yml')).resolve()
-
-    log.info(f"Recording session {session_id} to {output_file}")
-    print(f"Starting recording for session {session_id}...")
-    print(f"Output will be saved to: {output_file}")
-    print("Press Ctrl+C to stop recording.")
-
+    """Record a session (or convert an earlier recording), then check how reproducible the playbook is."""
     api = AdareAPI()
-
-    try:
-        # Start recording
-        result = api.devmode.record_session(DevSessionRecordRequest(session_id=session_id, output_file=output_file))
-
+    playbook = Path(arguments.output).resolve()
+    if arguments.recording:
+        folder = Path(arguments.recording).resolve()
+        result = api.devmode.convert_recording(DevRecordingConvertRequest(folder, playbook, arguments.goal or ''))
         if not result.success:
-            handle_api_error(result)
+            handle_api_error(result)  # exits
+        _report(result.data, None)
+        return
 
-        # Loop until interrupted
-        try:
-            while True:
-                time.sleep(0.5)
-        except KeyboardInterrupt:
-            print("\nStopping recording...")
+    project_directory = _resolve_project_directory(arguments, arguments.session_id)
+    session_id = _resolve_session_id(arguments.session_id, project_directory)
+    baseline = arguments.verify and _create_verify_baseline(api, session_id)
+    try:
+        result = api.devmode.record_session(
+            DevSessionRecordRequest(
+                session_id=session_id,
+                output_file=playbook,
+                goal=arguments.goal or '',
+                on_gesture=lambda gesture: print(f'  • {_describe(gesture)}'),
+                on_ready=lambda: print('● Recording. Work in the VM window, then press Ctrl+C here to finish.'),
+            )
+        )
+        if not result.success:
+            handle_api_error(result)  # exits
+        replays = None
+        if _parse_validate(result.data.playbook) and baseline:
+            replays, _ = verify_by_replays(api, session_id, result.data.playbook, arguments.replays)
+        _report(result.data, replays)
+        if replays and replays[0] < replays[1]:
+            exit(1)
+    finally:
+        if baseline:
+            _delete_verify_baseline(api, session_id)
 
-            # Stop recording
-            stop_result = api.devmode.stop_recording_session(session_id)
-            if stop_result.success:
-                print_success_message(
-                    title="Recording stopped",
-                    next_steps=[f"View playbook: {output_file}"],
-                    tip=f"Run with: adare dev playbook {session_id} -f {output_file}",
-                )
-            else:
-                handle_api_error(stop_result)
 
-    except Exception as e:
-        print_error_message(title="Recording failed", next_steps=[str(e)])
-        exit(1)
+def _describe(gesture) -> str:
+    """One line for a step while it is recorded. Typed text may be a password, so only its length is shown."""
+    if gesture.kind == 'type':
+        return f'typed {len(gesture.text)} characters'
+    if gesture.kind == 'key':
+        return f'pressed {gesture.text}'
+    if gesture.kind == 'scroll':
+        return f'scrolled {gesture.text} by {gesture.amount}'
+    return {'click': 'clicked', 'double': 'double-clicked', 'drag': 'dragged'}[gesture.kind]
+
+
+def _report(done, replays) -> None:
+    print_criteria(done.playbook, replays)
+    for note in done.notes:
+        print(f'  ⚠ {note}')
+    print_success_message(
+        title=f'Recorded {done.steps} steps',
+        next_steps=[f'Playbook: {done.playbook}', f'Raw recording (holds everything you typed): {done.recording}'],
+        tip=f'Convert it again with: adare dev record --from {done.recording} -o {done.playbook}',
+    )

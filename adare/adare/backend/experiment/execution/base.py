@@ -53,6 +53,8 @@ def get_target_info(target) -> dict[str, Any] | None:
         info['text'] = target.text
     if hasattr(target, 'position') and target.position:
         info['position'] = target.position
+    if getattr(target, 'cell', None):
+        info['cell'] = target.label
     if hasattr(target, 'strategy') and target.strategy:
         strategy_name = target.strategy.__class__.__name__
         info['strategy'] = strategy_name

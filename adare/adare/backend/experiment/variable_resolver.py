@@ -177,6 +177,10 @@ class VariableResolver:
             resolved_target.image = self.replace_variables(resolved_target.image, execution_context)
         if resolved_target.text:
             resolved_target.text = self.replace_variables(resolved_target.text, execution_context)
+        if resolved_target.cell:
+            cell = resolved_target.cell
+            cell.row = self.replace_variables(cell.row, execution_context)
+            cell.column = self.replace_variables(cell.column, execution_context)
 
         return resolved_target
 

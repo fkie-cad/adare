@@ -24,6 +24,7 @@ from adare.types.playbook import (
     VariableCondition,
     WaitUntilAction,
 )
+from adare.types.targets import default_strategy
 
 from .base import ActionResult
 
@@ -636,14 +637,7 @@ class FlowControlExecutor:
                 # Apply smart defaults if no strategy specified
                 target = condition.exists
                 if target.strategy is None:
-                    from adare.types.playbook import BestConfidenceStrategy, TopLeftStrategy
-
-                    if target.image:
-                        target.strategy = BestConfidenceStrategy()
-                        log.debug("Applied default BestConfidence strategy for image target")
-                    elif target.text:
-                        target.strategy = TopLeftStrategy()
-                        log.debug("Applied default TopLeft strategy for text target")
+                    target.strategy = default_strategy(target)
 
                 self.target_resolution.begin_resolution()
                 self.target_resolution.last_target = target
@@ -659,14 +653,7 @@ class FlowControlExecutor:
                 # Apply smart defaults if no strategy specified
                 target = condition.not_exists
                 if target.strategy is None:
-                    from adare.types.playbook import BestConfidenceStrategy, TopLeftStrategy
-
-                    if target.image:
-                        target.strategy = BestConfidenceStrategy()
-                        log.debug("Applied default BestConfidence strategy for image target")
-                    elif target.text:
-                        target.strategy = TopLeftStrategy()
-                        log.debug("Applied default TopLeft strategy for text target")
+                    target.strategy = default_strategy(target)
 
                 self.target_resolution.begin_resolution()
                 self.target_resolution.last_target = target

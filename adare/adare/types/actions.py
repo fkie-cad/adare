@@ -8,6 +8,7 @@ import cattrs
 
 from adare.types.event_types import EventType
 from adare.types.playbook import Target
+from adare.types.targets import Cell
 from adarelib.constants import StatusEnum
 
 # -------------------------------
@@ -31,6 +32,7 @@ converter.register_unstructure_hook(
         'image': t.image,
         'text': t.text,
         'position': t.position,
+        **({'cell': {'row': t.cell.row, 'column': t.cell.column}} if t.cell else {}),
         'strategy': converter.unstructure(t.strategy) if t.strategy else None,
     },
 )
@@ -40,6 +42,7 @@ converter.register_structure_hook(
         image=d.get('image'),
         text=d.get('text'),
         position=d.get('position'),
+        cell=Cell(**d['cell']) if d.get('cell') else None,
         strategy=converter.structure(d.get('strategy'), type(None)) if d.get('strategy') else None,
     ),
 )
@@ -590,6 +593,7 @@ class FindActionCompleteEvent(ActionCompleteEvent):
     target_info: dict[str, Any] | None = None
     coordinates: tuple[int, int] | None = None
     matched_text: str | None = None  # What OCR actually detected (for fuzzy/regex matching)
+    match: dict[str, Any] | None = None  # similarity, size, search method ... (TargetMatch.evidence)
 
     def get_event_type(self) -> EventType:
         return EventType.ACTION_COMPLETE

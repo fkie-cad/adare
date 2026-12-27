@@ -21,18 +21,19 @@ from typing import Any
 
 from PIL import Image
 
-from adare.types.playbook import ClickAction, WaitUntilAction, parse_playbook
+from adare.types.playbook import ClickAction, Target, WaitUntilAction, parse_playbook
 
 from ..action_executor import ActionExecutor
 from ..target_resolver import MCPConditionChecker, MCPTargetResolver
 from .actions import _extract_json_object, parse_point
 from .client import VLMClient
 from .exceptions import VLMError
-from .recorder import crop_around
 
 log = logging.getLogger(__name__)
 
 _DEFAULT_MCP_GUI_URL = 'http://localhost:13109/mcp'
+#: Half the side of the smallest crop that self-heal saves
+_MIN_HALF_CROP = 8
 
 
 @dataclass
@@ -101,6 +102,21 @@ def _is_gate_of(gate, click: ClickAction) -> bool:
     return waited_for is not None and waited_for.image == click.target.image
 
 
+def _recrop(png: bytes, point: tuple[int, int], target: Target, image_path: Path) -> None:
+    """Replace the image of *target* so that its center plus the target's offset is *point* again."""
+    x, y = point
+    if target.offset:
+        x, y = x - target.offset.x, y - target.offset.y
+    with Image.open(io.BytesIO(png)) as screen, Image.open(image_path) as old:
+        # Smaller at a screen edge, so that the center stays where it has to be
+        half_w = min(old.width // 2, x, screen.width - x)
+        half_h = min(old.height // 2, y, screen.height - y)
+        if min(half_w, half_h) < _MIN_HALF_CROP:
+            raise ValueError(f'no usable crop around ({x}, {y})')
+        cropped = screen.convert('RGB').crop((x - half_w, y - half_h, x + half_w, y + half_h))
+    cropped.save(image_path)
+
+
 async def _heal_click(
     gui_executor,
     client: VLMClient,
@@ -110,7 +126,7 @@ async def _heal_click(
     coord_space: str,
 ) -> bool:
     """Re-locate a missed click with the VLM, click it, and re-crop the target."""
-    describe = action.description or (action.target.text or action.target.image or 'target')
+    describe = action.description or action.target.label
     b64, png, w, h = await _capture(gui_executor)
     try:
         x, y = await _locate(client, describe, goal, b64, w, h, coord_space)
@@ -127,8 +143,7 @@ async def _heal_click(
     # Patch the playbook's image target in place (same filename → stable YAML).
     if action.target.image:
         try:
-            cropped, _ = crop_around(png, x, y)
-            cropped.save(img_dir / action.target.image)
+            _recrop(png, (x, y), action.target, img_dir / action.target.image)
             log.info('Self-heal re-cropped image target %s', action.target.image)
         except (OSError, ValueError) as exc:
             log.warning('Self-heal re-crop failed (click still applied): %s', exc)

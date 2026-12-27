@@ -3,7 +3,7 @@ Action and playbook execution methods for DevModeSession.
 
 This module contains the DevModeActionExecutionMixin with methods for
 executing individual actions, full playbooks, test function reloading,
-MCP server management, and recording.
+and MCP server management.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ class DevModeActionExecutionMixin:
     Mixin providing action/playbook execution and related operations.
 
     Depends on attributes from DevModeSessionCore:
-        is_running, experiment_ctx, playbook_controller, actions_executed, recorder
+        is_running, experiment_ctx, playbook_controller, actions_executed
 
     Depends on methods from DevModeSessionCore:
         _ensure_playbook_controller, _command_logger
@@ -387,51 +387,3 @@ class DevModeActionExecutionMixin:
             except (OSError, RuntimeError) as e:
                 log.error(f"Error stopping MCP server: {e}", exc_info=True)
                 return Result.fail("MCP_STOP_FAILED", f"Error stopping MCP server: {e}")
-
-    async def start_recording(self, output_file: Path) -> Result[None]:
-        """
-        Start recording user interactions to a playbook file.
-
-        Args:
-            output_file: Path to save the recording (playbook YAML)
-
-        Returns:
-            Result[None] with success or error information
-        """
-        if self.recorder and self.recorder.is_recording:
-            log.warning("Recording already in progress")
-            return Result.fail("ALREADY_RECORDING", "Recording already in progress")
-
-        if self.experiment_ctx.hypervisor_type != 'qemu':
-            log.error("Recording is currently only supported for QEMU")
-            return Result.fail("UNSUPPORTED", "Recording is currently only supported for QEMU")
-
-        try:
-            from adare.backend.devmode.recorder import SessionRecorder
-
-            self.recorder = SessionRecorder(self.experiment_ctx.vm, output_file)
-            await self.recorder.start()
-            return Result.ok(None)
-
-        except (OSError, RuntimeError) as e:
-            log.error(f"Failed to start recording: {e}", exc_info=True)
-            return Result.fail("RECORDING_START_FAILED", f"Failed to start recording: {e}")
-
-    async def stop_recording(self) -> Result[None]:
-        """
-        Stop current recording session.
-
-        Returns:
-            Result[None] with success or error information
-        """
-        if not self.recorder or not self.recorder.is_recording:
-            log.warning("No active recording to stop")
-            return Result.fail("NO_RECORDING", "No active recording to stop")
-
-        try:
-            await self.recorder.stop()
-            self.recorder = None
-            return Result.ok(None)
-        except (OSError, RuntimeError) as e:
-            log.error(f"Failed to stop recording: {e}", exc_info=True)
-            return Result.fail("RECORDING_STOP_FAILED", f"Failed to stop recording: {e}")

@@ -133,6 +133,18 @@ class GuiMcpServer:
             return await self.click(x, y, button='double', describe=describe)
 
         @mcp.tool()
+        async def drag(
+            x: int, y: int, to_x: int, to_y: int, describe: str = '', to_describe: str = ''
+        ) -> dict[str, Any]:
+            """Drag with the left button from (x, y) and drop at (to_x, to_y), in absolute pixels.
+
+            For files onto folders, sliders, window borders or selecting text.
+            ``describe`` names what is dragged, ``to_describe`` where it is dropped.
+            Take a screenshot afterwards to see whether it worked.
+            """
+            return await self.drag(x, y, to_x, to_y, describe=describe, to_describe=to_describe)
+
+        @mcp.tool()
         async def type(text: str, describe: str = '') -> dict[str, Any]:
             """Type literal text into the focused field."""
             return await self.type_text(text, describe=describe)
@@ -272,8 +284,34 @@ class GuiMcpServer:
                 button='left' if button == 'double' else button,
                 double=(button == 'double'),
             )
+            await self._use_texts(png)
             await self._attach_effect(png, result)
         return result
+
+    async def drag(
+        self, x: int, y: int, to_x: int, to_y: int, *, describe: str = '', to_describe: str = ''
+    ) -> dict[str, Any]:
+        start, end = (int(x), int(y)), (int(to_x), int(to_y))
+        if start == end:
+            return {'status': 'error', 'message': 'The drag ends where it starts'}
+        png = (self._last_png or await self._capture()) if self._recording else None
+        result: dict[str, Any] = await self._executor.drag(*start, *end)
+        self._last_png = None
+        if self._recording and self._recorder:
+            self._recorder.record_drag(png, start, end, describe or f'item at {start}', to_describe or f'{end}')
+            await self._use_texts(png)
+            await self._attach_effect(png, result)
+        return result
+
+    async def _use_texts(self, png: bytes) -> None:
+        if self._resolver and self._recorder and self._recorder.unclear:
+            from .text_target import read_reliably
+
+            async def read(screen: bytes) -> list[dict[str, Any]]:
+                texts = await self._resolver.dump_all_text(base64.b64encode(screen).decode())
+                return texts if isinstance(texts, list) else []
+
+            self._recorder.use_texts(png, await read_reliably(read, png))
 
     async def type_text(self, text: str, *, describe: str = '') -> dict[str, Any]:
         before = await self._capture() if self._recording else None

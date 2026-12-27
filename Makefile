@@ -1,5 +1,5 @@
 .DEFAULT_GOAL = help
-.PHONY: help install install-qemu update sync adare-clean docs docs-sphinx testfunction-tables install-skills test test-cov test-testfunctions test-testfunctions-guest test-adarelib-guest test-cv test-agent test-install guest-venv lock-guest lint lint-fix lint-baseline lint-baseline-deps typecheck hooks ci-hygiene release-check build smoke-live
+.PHONY: help install install-qemu update sync adare-clean docs docs-sphinx testfunction-tables install-skills test test-cov test-testfunctions test-testfunctions-guest test-adarelib-guest test-cv bench test-agent test-install guest-venv lock-guest lint lint-fix lint-baseline lint-baseline-deps typecheck hooks ci-hygiene release-check build smoke-live
 
 # uv owns the environments and the lock; make only names the tasks. CI calls these
 # same targets (with UV_LOCKED=1, i.e. --locked), so each command is written once,
@@ -28,6 +28,7 @@ help:
 	@echo "  test-testfunctions-guest  Run the testfunction tests on the guests' Python 3.10."
 	@echo "  test-adarelib-guest  Run the adarelib tests on the guests' Python 3.10."
 	@echo "  test-cv         Run the CV server suite."
+	@echo "  bench           Measure where ADARE clicks and how long it takes, on drawn screens (BENCH_ARGS=...)."
 	@echo "  test-agent      Run the guest agent suite on the guests' Python 3.10."
 	@echo "  test-install    Run 'make install' then 'make update', and check the installed CLI."
 	@echo "  lock-guest      Re-pin requirements-guest-test.txt (the guest test venv)."
@@ -132,6 +133,13 @@ test-testfunctions:
 test-cv:
 	$(SYNC) --package adare-cv-server --group test
 	$(RUN) pytest adare-cv-server/tests -q $(PYTEST_ARGS)
+
+# Where ADARE clicks, on drawn screens: image search and record -> replay. Not in CI, as times depend on
+# the machine. Example: make bench BENCH_ARGS="--out now.json --baseline before.json"
+bench:
+	$(SYNC) --package adare --extra qemu
+	$(SYNC) --package adare-cv-server
+	$(RUN) python scripts/bench_clicks.py $(BENCH_ARGS)
 
 # Guest-side code (the agent, the testfunctions) runs on the guest's Python (3.10+);
 # the workspace needs 3.13. So its tests run in their own venv on the oldest guest

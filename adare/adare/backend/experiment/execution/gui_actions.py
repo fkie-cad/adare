@@ -26,6 +26,7 @@ from adare.types.playbook import (
     ScrollAction,
 )
 from adare.types.step_actions import ExecuteAction
+from adare.types.targets import default_strategy
 
 from .base import ActionResult
 
@@ -56,6 +57,8 @@ class GUIActionsMixin(_Host):
                 target_name = "img"
         elif action.target.position:
             target_name = "pos"
+        elif action.target.cell:
+            target_name = "cell"
 
         action_context = f"click_{action.type}_{target_name}"
         self.effect_probe.begin_action()
@@ -119,7 +122,7 @@ class GUIActionsMixin(_Host):
     def _describe_verify(verify: ClickVerify) -> str:
         want_exists = verify.exists is not None
         target = verify.exists if want_exists else verify.not_exists
-        described = (target.text or target.image or target.position) if target else None
+        described = target.label if target else None
         return f"{'exists' if want_exists else 'not_exists'} {described!r}"
 
     async def _execute_click_with_verify(
@@ -157,7 +160,7 @@ class GUIActionsMixin(_Host):
 
         want_exists = verify.exists is not None
         target = verify.exists if want_exists else verify.not_exists
-        described = (target.text or target.image or target.position) if target else None
+        described = target.label if target else None
         return ActionResult(
             success=False,
             message=(
@@ -185,9 +188,7 @@ class GUIActionsMixin(_Host):
         if target is None:
             return True
         if target.strategy is None:
-            from adare.types.playbook import BestConfidenceStrategy, TopLeftStrategy
-
-            target.strategy = BestConfidenceStrategy() if target.image else TopLeftStrategy()
+            target.strategy = default_strategy(target)
 
         deadline = time.monotonic() + max(0.0, verify_timeout)
         while True:
@@ -217,6 +218,7 @@ class GUIActionsMixin(_Host):
             src_coords = await self.target_resolution.resolve_target_with_steps(
                 action.src, parent_event_id, event_emitter, action_context="drag_start"
             )
+            src_match = self.target_resolution.last_evidence
             dst_coords = await self.target_resolution.resolve_target_with_steps(
                 action.dst, parent_event_id, event_emitter, action_context="drag_end"
             )
@@ -274,6 +276,8 @@ class GUIActionsMixin(_Host):
                     'destination': action.dst.text or action.dst.image,
                     'source_coordinates': src_coords,
                     'dest_coordinates': dst_coords,
+                    'source_match': src_match,
+                    'dest_match': self.target_resolution.last_evidence,
                 },
             )
             return await self._apply_effect(action, drag_result, 'drag')
