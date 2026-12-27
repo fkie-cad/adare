@@ -114,6 +114,8 @@ class VariableResolver:
 
         if getattr(resolved_action, 'target', None):
             resolved_action.target = self.resolve_target_variables(resolved_action.target, execution_context)
+        if getattr(resolved_action, 'until', None):
+            resolved_action.until = self.resolve_target_variables(resolved_action.until, execution_context)
 
         # ClickAction.verify keeps its Target inside a small exists/not_exists holder.
         click_verify = getattr(resolved_action, 'verify', None)

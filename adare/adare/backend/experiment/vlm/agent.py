@@ -575,7 +575,7 @@ class GuiAgent:
         if kind == A.SCROLL:
             res = await self.executor.scroll(action.direction or 'down', action.amount or 3)
             if self.recorder:
-                self.recorder.record_scroll(action.direction or 'down', action.amount or 3, action.describe)
+                self.recorder.record_scroll(action.direction or 'down', action.amount or 3, action.describe, pre_png)
             return res.get('status', 'unknown')
         if kind == A.WAIT:
             if self.recorder and action.until_describe:

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from adare.backend.events.emitters import emit_action
 from adare.backend.experiment.screenshot_store import store_screenshot
 from adare.backend.experiment.target_resolver import TargetResolutionError
+from adare.helperfunctions.image import calculate_pixel_change
 from adare.types.playbook import (
     ClickAction,
     ClickVerify,
@@ -24,6 +25,7 @@ from adare.types.playbook import (
     KeyboardAction,
     ScreenshotAction,
     ScrollAction,
+    Target,
 )
 from adare.types.step_actions import ExecuteAction
 from adare.types.targets import default_strategy
@@ -37,6 +39,17 @@ else:
 
 
 log = logging.getLogger(__name__)
+
+# scroll with ``until``: wheel steps at a time (few enough to skip nothing), and how often
+_SCROLL_STEP, _MAX_SCROLLS = 2, 80
+# Seconds between two looks at a moving screen, how many, and after how many it would have started to move
+_LOOK_AGAIN, _MAX_LOOKS, _STARTS_WITHIN = 0.15, 16, 5
+_MOVES = 0.05  # percent of the pixels
+_OPPOSITE = {'down': 'up', 'up': 'down', 'left': 'right', 'right': 'left'}
+
+
+def _moved(before: str, after: str) -> bool:
+    return calculate_pixel_change(before, after) >= _MOVES
 
 
 class GUIActionsMixin(_Host):
@@ -363,11 +376,59 @@ class GUIActionsMixin(_Host):
     ) -> ActionResult:
         """Execute scroll action via GUI executor."""
         self.effect_probe.begin_action()
+        if action.until:
+            return await self._scroll_until(action, action.until)
         if self._effect_checked(action):
             await self.effect_probe.arm()  # scrolls where the pointer is: the last pointer box
         result = await self.gui_executor.scroll(action.direction, action.amount or 3)
         scroll_result = ActionResult(success=result.get('status') == 'success', message=result.get('message', ''))
         return await self._apply_effect(action, scroll_result, 'scroll')
+
+    async def _scroll_until(self, action: ScrollAction, target: Target) -> ActionResult:
+        """Scroll by ``amount``, then on until *target* is visible, and back if the end is reached."""
+        target.strategy = target.strategy or default_strategy(target)
+        screen = await self._still_screen()
+        scrolls = 0
+        for direction in (action.direction, _OPPOSITE[action.direction]):
+            while True:
+                if not screen:
+                    return ActionResult(success=False, message='scroll: could not take a screenshot')
+                self.target_resolution.begin_resolution()
+                try:
+                    found = await self.target_resolution.target_resolver.resolve_target(target, screen)
+                except TargetResolutionError as e:
+                    return ActionResult(success=False, message=f'scroll: could not search for {target.label!r}: {e}')
+                if found:
+                    data = {'scrolls': scrolls}
+                    if action.verify and not await self._verify_holds(action.verify, action.verify_timeout):
+                        message = f'scroll: verify {self._describe_verify(action.verify)} not satisfied'
+                        return ActionResult(success=False, message=message, data=data)
+                    return ActionResult(success=True, message=f'{target.label!r} is visible', data=data)
+                if scrolls >= _MAX_SCROLLS:
+                    return ActionResult(success=False, message=f'scroll: {target.label!r} not found in {scrolls} tries')
+                result = await self.gui_executor.scroll(direction, _SCROLL_STEP if scrolls else action.amount or 3)
+                if result.get('status') != 'success':
+                    return ActionResult(success=False, message=result.get('message', 'scroll failed'))
+                scrolls += 1
+                before, screen = screen, await self._still_screen(screen)
+                if screen and not _moved(before, screen):
+                    break
+        return ActionResult(success=False, message=f'scroll: {target.label!r} is nowhere in what can be scrolled')
+
+    async def _still_screen(self, before: str | None = None) -> str | None:
+        """The screen when it stopped moving. It starts to differ from *before* with a delay, and lists glide on."""
+        last, started = None, before is None
+        for look in range(_MAX_LOOKS):
+            await asyncio.sleep(_LOOK_AGAIN)
+            screen: str | None
+            screen, _path = await self.target_resolution.get_current_screenshot_with_path(action_context='scroll_until')
+            if not screen:
+                return None
+            started = started or look >= _STARTS_WITHIN or (before is not None and _moved(before, screen))
+            if started and last and not _moved(last, screen):
+                return screen
+            last = screen
+        return last
 
     async def execute_goto(self, action: GotoAction, parent_event_id: str = None, event_emitter=None) -> ActionResult:
         """Execute goto action with steps."""

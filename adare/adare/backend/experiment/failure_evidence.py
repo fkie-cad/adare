@@ -71,9 +71,9 @@ def _condition_targets(condition, role: str = "condition") -> list[dict[str, Any
 
 
 def describe_action_targets(action) -> list[dict[str, Any]]:
-    """Every target an action refers to, with its role (target, src, dst, verify.*, condition.*)."""
+    """Every target an action refers to, with its role (target, src, dst, until, verify.*, condition.*)."""
     found: list[dict[str, Any]] = []
-    for role in ("target", "src", "dst"):
+    for role in ("target", "src", "dst", "until"):
         target = getattr(action, role, None)
         if target is not None and attrs.has(type(target)):
             found.append({"role": role, "target": describe_target(target)})

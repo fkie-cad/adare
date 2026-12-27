@@ -14,6 +14,8 @@ log = logging.getLogger(__name__)
 
 #: A second place this similar (0-1) may win a replay as soon as the screen changes a little
 LOOKALIKE = 0.9
+#: The search accepts matches from here on: with a highlight on the place itself, the other place may win
+SIMILAR = 0.7
 #: ... unless a detail of 5x5 pixels differs by this many brightness levels, like the number in a file name
 _DETAIL = 40
 _MAX_COMPARED = 200
@@ -24,6 +26,8 @@ _SAME_PLACE = 12
 #: (width, height) of the crops to try. Small ones first: they hold less that changes, like a clock next
 #: to a tray icon. Wider before higher: what tells rows of a list apart is beside the click.
 _SIZES = ((64, 64), (128, 64), (220, 64), (330, 64), (220, 128), (330, 200), (480, 320))
+#: What an empty place is found from: a crop of this size, with this many pixels on edges, on a grid of this width
+_ANCHOR, _ANCHOR_DETAIL, _ANCHOR_GRID, _MAX_ANCHORS = (128, 64), 200, 16, 40
 
 
 @dataclass
@@ -38,10 +42,16 @@ class ClickCrop:
     apart: bool  # no lookalike overlaps the crop so much that a search takes both for one place
     #: The place itself has a copy; if the crop is unique, then only by what is around the place
     repeats: bool = False
+    empty: bool = False  # it shows nothing, no search finds it
 
     @property
     def unclear(self) -> bool:
-        """Whether a text identifies the place better than this picture."""
+        """Whether a text on the place identifies it better than this picture."""
+        return self.ambiguous or self.lookalike >= SIMILAR
+
+    @property
+    def ambiguous(self) -> bool:
+        """Whether even a text beside the place identifies it better than this picture."""
         return self.repeats or self.lookalike >= LOOKALIKE
 
     @property
@@ -76,8 +86,21 @@ def choose_crop(screenshot_png: bytes, point: tuple[int, int], element: list[int
         crops.append(crop)
     if distinct := next((crop for crop in crops if crop.unique), None):
         return distinct
+    if crops[-1].empty and (anchor := _nearest_anchor(screen, point)):
+        return anchor
     log.warning('Click at %s: other places of the screen look like its crop', point)
     return next((crop for crop in crops if crop.apart), crops[0])
+
+
+def is_visible(screenshot_png: bytes, picture_png: bytes) -> bool:
+    """Whether the screen shows the picture, apart from a highlight."""
+    import cv2
+    import numpy as np
+
+    screen, picture = (
+        cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR) for png in (screenshot_png, picture_png)
+    )
+    return bool(cv2.matchTemplate(screen, picture, cv2.TM_CCOEFF_NORMED).max() >= LOOKALIKE)
 
 
 def _boxes(point: tuple[int, int], element: list[int] | None, width: int, height: int) -> list[list[int]]:
@@ -102,8 +125,9 @@ def _crop(screen, point: tuple[int, int], box: list[int]) -> ClickCrop:
     if not ok:
         raise ValueError('cannot encode crop')
     scores = cv2.matchTemplate(screen, picture, cv2.TM_CCOEFF_NORMED)
-    if picture.std(axis=(0, 1)).max() < _MIN_CONTRAST:
-        scores[:] = 1  # nothing to recognize
+    empty = bool(picture.std(axis=(0, 1)).max() < _MIN_CONTRAST)
+    if empty:
+        scores[:] = 1
     _around(scores, left, top, _SAME_PLACE, _SAME_PLACE)[:] = 0
     near = _around(scores, left, top, (right - left) // 2, (bottom - top) // 2)
     x, y = _center(box)
@@ -114,7 +138,28 @@ def _crop(screen, point: tuple[int, int], box: list[int]) -> ClickCrop:
         copies=_has_copy(screen, picture, scores),
         lookalike=min(max(float(scores.max()), 0.0), 1.0),
         apart=float(near.max()) < LOOKALIKE,
+        empty=empty,
     )
+
+
+def _nearest_anchor(screen, point: tuple[int, int]) -> ClickCrop | None:
+    """The nearest crop that shows only one place of the screen, for a click into an empty text or window."""
+    import cv2
+    import numpy as np
+
+    width, height = _ANCHOR
+    edges = cv2.morphologyEx(screen, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(axis=2) > _DETAIL
+    sums = cv2.integral(edges.astype(np.uint8))
+    detail = sums[height:, width:] - sums[:-height, width:] - sums[height:, :-width] + sums[:-height, :-width]
+    grid = detail[::_ANCHOR_GRID, ::_ANCHOR_GRID]
+    tops, lefts = (axis * _ANCHOR_GRID for axis in np.nonzero(grid >= _ANCHOR_DETAIL))
+    distance = np.hypot(lefts + width // 2 - point[0], tops + height // 2 - point[1])
+    for i in np.argsort(distance, kind='stable')[:_MAX_ANCHORS]:
+        left, top = int(lefts[i]), int(tops[i])
+        crop = _crop(screen, point, [left, top, left + width, top + height])
+        if crop.lookalike < SIMILAR:
+            return crop
+    return None
 
 
 def _has_copy(screen, picture, scores) -> bool:

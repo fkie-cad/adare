@@ -11,6 +11,7 @@ sidecar ``*.meta.json`` used by the self-heal path to re-plan and re-crop.
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import logging
@@ -21,7 +22,7 @@ from typing import Any
 import yaml
 from PIL import Image
 
-from .crop_check import ClickCrop, choose_crop
+from .crop_check import ClickCrop, choose_crop, is_visible
 from .exceptions import PlaybookRecordingError
 from .text_target import target_by_text
 
@@ -91,6 +92,7 @@ class PlaybookRecorder:
         self._tests: list[dict[str, Any]] = []
         self._variables: dict[str, Any] = {}
         self._step = 0
+        self._last_scroll: tuple[dict[str, Any], bytes] | None = None  # the step, and the screen before it
         #: Targets of the last step: (target, its crop, the recorded point)
         self._last_targets: list[tuple[dict[str, Any], ClickCrop, tuple[int, int]]] = []
 
@@ -195,7 +197,7 @@ class PlaybookRecorder:
     def use_texts(self, png: bytes, texts: list[dict[str, Any]]) -> None:
         """Use the *texts* of the recorded screen *png* for the unclear targets of the last step."""
         for target, crop, point in self._last_targets:
-            if not crop.unclear or not (change := target_by_text(png, point, texts)):
+            if not crop.unclear or not (change := target_by_text(png, point, texts, beside=crop.ambiguous)):
                 continue
             image = target['image']
             gate = self._actions[-2]['wait_until']['condition'] if len(self._actions) > 1 else {}
@@ -205,7 +207,20 @@ class PlaybookRecorder:
                 }
             target.clear()
             target.update(change)
+            self._scroll_until_visible(crop)
             self._meta[-1].setdefault('by_text', {})[image] = change
+
+    def _scroll_until_visible(self, crop: ClickCrop) -> None:
+        """If the scroll before this step brought its target into view, a replay scrolls until it is there."""
+        if (
+            not self._last_scroll
+            or len(self._actions) < 3
+            or self._actions[-3].get('scroll') is not self._last_scroll[0]
+        ):
+            return
+        scroll, before = self._last_scroll
+        if not is_visible(before, crop.png):
+            scroll['until'] = copy.deepcopy(self._actions[-2]['wait_until']['condition']['exists'])
 
     def _add_gate(self, step: int, filename: str, describe: str, action: str, timeout: float) -> None:
         """Wait for the image of the next *action*, so that it does not go into the void."""
@@ -276,6 +291,7 @@ class PlaybookRecorder:
             meta['grounding'] = 'locate_anything'
             meta['element_bbox'] = [float(v) for v in bbox]
         self._meta.append(meta)
+        self._scroll_until_visible(crop)
 
     def record_drag(
         self,
@@ -303,6 +319,7 @@ class PlaybookRecorder:
         description = f'{describe} to {to_describe}' if to_describe else describe
         self._actions.append({'drag': {**body, 'description': description}})
         self._meta.append({'step': idx, 'kind': 'drag', 'describe': description, **meta})
+        self._scroll_until_visible(self._last_targets[0][1])
 
     def record_type(self, text: str, describe: str = '') -> None:
         idx = self._next_index()
@@ -320,9 +337,11 @@ class PlaybookRecorder:
         self._actions.append({'keyboard': keyboard})
         self._meta.append({'step': idx, 'kind': 'key', 'combo': combo, 'describe': describe})
 
-    def record_scroll(self, direction: str, amount: int, describe: str = '') -> None:
+    def record_scroll(self, direction: str, amount: int, describe: str = '', before_png: bytes | None = None) -> None:
+        """With the screen before it, the scroll gets ``until`` if the next step's target came into view."""
         idx = self._next_index()
         self._actions.append({'scroll': {'direction': direction, 'amount': int(amount), 'description': describe}})
+        self._last_scroll = (self._actions[-1]['scroll'], before_png) if before_png else None
         self._meta.append(
             {'step': idx, 'kind': 'scroll', 'direction': direction, 'amount': int(amount), 'describe': describe}
         )

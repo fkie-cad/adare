@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 
 #: The pointer is away from a place if it is further than this (pixels): menu rows are wide but low
 _AWAY_X, _AWAY_Y = 240, 40
+#: Two clicks this close (pixels) are on the same thing
+_SAME_POINT = 16
 #: Around a place, for "is this still the same picture" and for reading its name
 _LOOK_X, _LOOK_Y = 120, 48
 #: Correlation of the edges of the same thing with and without a highlight
@@ -113,10 +115,17 @@ class _Converter:
         return float(np.corrcoef(first.ravel(), second.ravel())[0, 1]) >= _SAME
 
     def untouched(self, place: Point, at: float) -> Screen:
-        """The screen before *at* that shows the place without the pointer near it."""
+        """The screen before *at* that shows the place without the pointer near it.
+
+        If the step before was at the same place, a replay has the pointer there too, and the place may have
+        changed: a selected row looks more like its neighbors before than like itself.
+        """
         screens = self.recording.screens
         index = self._index(at)
         pressed = best = screens[index]
+        earlier = [g for g in self.recording.reader.gestures if g.ended < at and g.kind in _POINTED]
+        if earlier and math.dist(self._pixel(place, pressed), self._pixel(earlier[-1].to, pressed)) <= _SAME_POINT:
+            return pressed
         for screen in reversed(screens[: index + 1]):
             if not self._same_place(place, screen, pressed):
                 break
@@ -154,7 +163,8 @@ class _Converter:
             if self.read_texts and self.recorder.unclear:
                 self.recorder.use_texts(png, await read_reliably(self.read_texts, png))
         elif gesture.kind == 'scroll':
-            self.recorder.record_scroll(gesture.text, gesture.amount, f'scroll {gesture.text}')
+            before = self.recording.screens[self._index(gesture.started)].path.read_bytes()
+            self.recorder.record_scroll(gesture.text, gesture.amount, f'scroll {gesture.text}', before)
             self._check_scroll(gesture)
         elif gesture.kind == 'type':
             self.recorder.record_type(gesture.text, 'type text')

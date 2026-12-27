@@ -16,7 +16,7 @@ from click.testing import CliRunner
 
 from adare.backend.recording import capture
 from adare.backend.recording.capture import Recording, RecordingError, SessionRecorder
-from adare.backend.recording.convert import convert, nearest_text
+from adare.backend.recording.convert import _Converter, convert, nearest_text
 from adare.backend.recording.criteria import assess
 from adare.backend.recording.inputs import GestureReader, read_event
 from adare.core.dto.devmode import DevRecordingConvertRequest, DevSessionRecordRequest
@@ -143,6 +143,24 @@ def test_targets_show_no_highlight(session):
     image = cv2.imread(str(session.folder / 'img' / session.actions[3].target.image))
     screen = Guest().render(0)
     assert cv2.matchTemplate(screen, image, cv2.TM_CCOEFF_NORMED).max() > 0.999
+
+
+def test_the_second_click_on_a_place_shows_what_the_first_one_did(tmp_path):
+    """The first click selects a row: before it, the row looked like its neighbors do now."""
+    person = Person(Guest(), tmp_path / 'recording')
+    person.click('OK')
+    person.wait(1)
+    person.click('OK')
+    recording = Recording.load(person.finish())
+    first, second = [g for g in recording.reader.gestures if g.kind == 'click']
+    converter = _Converter(recording, None, None)
+    before = converter.untouched(first.point, first.started)
+    assert converter._pointer_away(first.point, before.finished, before)
+    assert (
+        converter.untouched(second.point, second.started)
+        == recording.screens[converter._index(second.started)]
+        != before
+    )
 
 
 def test_pauses_become_checks_with_time_to_spare(session):

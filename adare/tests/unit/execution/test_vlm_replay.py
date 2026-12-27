@@ -121,22 +121,25 @@ async def test_a_healed_click_makes_up_for_its_gate(replayed, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_failure_before_another_click_stays_a_failure(replayed):
+async def test_nothing_runs_after_a_failed_step(replayed):
     def record(recorder):
         recorder.record_wait('the partitioning screen', timeout=0.2)
         recorder.record_click(_png(), 300, 200, 'Next button')
 
-    result, _gui = await replayed(found=False, record=record, heal=True, client=_Client())
-    assert result.healed == [2]
-    assert [failure['index'] for failure in result.failures] == [0]
-    assert not result.success
+    result, gui = await replayed(found=False, record=record, heal=True, client=_Client())
+    assert not result.success and [failure['index'] for failure in result.failures] == [0]
+    assert (result.executed, result.total) == (1, 3) and gui.clicks == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('options', [{}, {'heal': True, 'client': _Client('no idea')}], ids=['no heal', 'not located'])
-async def test_a_click_that_is_not_healed_fails_with_its_gate(replayed, options):
+@pytest.mark.parametrize(
+    ('options', 'failed'),
+    [({}, [0]), ({'heal': True, 'client': _Client('no idea')}, [0, 1])],
+    ids=['no heal', 'not located'],
+)
+async def test_a_click_that_is_not_healed_fails(replayed, options, failed):
     result, gui = await replayed(found=False, **options)
-    assert [failure['index'] for failure in result.failures] == [0, 1]
+    assert [failure['index'] for failure in result.failures] == failed
     assert gui.clicks == []
 
 

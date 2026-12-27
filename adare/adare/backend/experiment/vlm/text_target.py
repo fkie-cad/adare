@@ -114,13 +114,13 @@ def _continues(text: dict[str, Any], other: dict[str, Any]) -> bool:
     return bool(abs(text['y'] - other['y']) < height / 2 and gap < height)
 
 
-def target_by_text(png: bytes, point: Point, texts: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The target for a click at *point* that starts from a text on it or in its line, or None."""
+def target_by_text(png: bytes, point: Point, texts: list[Text], *, beside: bool = True) -> dict[str, Any] | None:
+    """The target for a click at *point* that starts from a text on it, below it or (*beside*) in its line."""
     if (sheet := read_sheet(png, texts)) and (cell := sheet.cell_at(point)):
         return {'cell': {'row': cell.row, 'column': cell.column}}
     usable = usable_texts(texts)
     found = next((text for text in usable if _is_on(point, text)), None) or _name_below(png, point, texts, usable)
-    if found is None:
+    if found is None and beside:
         line = [text for text in usable if abs(point[1] - text['y']) <= _SAME_LINE]
         found = min(line, key=lambda text: abs(point[0] - text['x']), default=None)
     if found is None or abs(point[0] - found['x']) > _MAX_BESIDE:

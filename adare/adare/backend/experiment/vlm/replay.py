@@ -95,11 +95,14 @@ async def _locate(
 
 
 def _is_gate_of(gate, click: ClickAction) -> bool:
-    """Whether ``gate`` is the ``wait_until`` the recorder puts before ``click``, on the same image."""
-    if not isinstance(gate, WaitUntilAction) or not click.target.image:
-        return False
-    waited_for = gate.condition.exists
-    return waited_for is not None and waited_for.image == click.target.image
+    """Whether ``gate`` is the ``wait_until`` the recorder puts before ``click``, on the same target."""
+    waited_for = gate.condition.exists if isinstance(gate, WaitUntilAction) else None
+    target = click.target
+    return waited_for is not None and (waited_for.image, waited_for.text, waited_for.cell) == (
+        target.image,
+        target.text,
+        target.cell,
+    )
 
 
 def _recrop(png: bytes, point: tuple[int, int], target: Target, image_path: Path) -> None:
@@ -163,6 +166,8 @@ async def run_playbook(
 ) -> ReplayResult:
     """Replay a recorded playbook against a running QEMU ``vm``.
 
+    Like an experiment run it stops at the first failed step: a key such as Delete would hit something else.
+
     Args:
         vm: a started ``QEMUVM`` (host-side QMP GUI executor is selected
             automatically for QEMU).
@@ -220,6 +225,9 @@ async def run_playbook(
                     'message': result.message,
                 }
             )
+            following = playbook.actions[i + 1] if i + 1 < len(playbook.actions) else None
+            if not (heal and client and isinstance(following, ClickAction) and _is_gate_of(action, following)):
+                break  # only a click that may be healed is worth a try
 
     return ReplayResult(
         success=not failures,

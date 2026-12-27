@@ -177,6 +177,7 @@ class ScrollAction:
     verify: ClickVerify | None = None
     verify_timeout: float = 3.0
     effect: str | None = None  # 'none': no screen change expected (skips the automatic check)
+    until: Target | None = None  # scroll on until it is visible, and back if the end is reached
 
     def __attrs_post_init__(self):
         _check_verify_timeout('scroll', self.verify_timeout)

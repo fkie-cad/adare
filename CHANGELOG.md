@@ -99,6 +99,8 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   Recorder and agent use it by themselves.
 - Recorded clicks on places that look alike (rows, checkboxes, empty cells) use the text on them or in their
   line (for icons, the name below) instead of the position, so they still hit after a list scrolled (`dev record`, `dev agent`, `dev mcp`).
+- `scroll` takes `until: <target>`: it scrolls on until the target is visible, and back if the end is reached.
+  Recorded playbooks use it if a scroll brought the next target into view.
 - `adare dev agent` rates its playbook in the same way; `--replays N` replays it several times.
 - The GUI agent and `adare dev mcp` can drag and drop. A recorded drag has an image for each end, waits for
   its start to appear and checks the effect that it had while recording.
@@ -131,6 +133,11 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   used by login and downloads, is now declared.
 
 ### Fixed
+- Recorded clicks no longer hit a neighbor of a highlighted row: the text on the target is used as soon as another
+  place is similar enough for the search, and a second click on a place is recorded as the first one left it.
+- Replays of `dev record`, `dev agent`, `dev mcp` and GUI installs stop at the first failed step, as runs do, instead of
+  typing and deleting in the wrong place.
+- Clicks into an empty document or window can be replayed: they start from the nearest place with something to see.
 - Recorded `verify:` images show something new: the recorder could pick the empty place that a list left
   behind, which no replay finds, or a place that was already on the screen before the step.
 - Clicks recorded by the GUI agent and `adare dev mcp` near a screen edge replayed up to 90 px off, because

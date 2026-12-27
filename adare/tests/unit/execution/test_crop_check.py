@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 
 from adare.backend.experiment.target_resolver import MCPTargetResolver
-from adare.backend.experiment.vlm.crop_check import choose_crop
+from adare.backend.experiment.vlm.crop_check import LOOKALIKE, SIMILAR, choose_crop
 from adare.backend.experiment.vlm.exceptions import PlaybookRecordingError
 from adare.backend.experiment.vlm.recorder import PlaybookRecorder
 from adare.backend.experiment.vlm.replay import _recrop
@@ -155,9 +155,39 @@ def test_an_empty_cell_is_found_from_the_text_in_its_line(tmp_path, ui):
     assert gate.condition.exists.text == click.target.text
 
 
+def _rows(selected=None):
+    """A list of files whose names differ in two digits."""
+    screen = np.full((400, 700, 3), 255, np.uint8)
+    names = ['note_122.txt', 'note_159.txt', 'note_196.txt', 'note_233.txt']
+    for n, name in enumerate(names):
+        if n == selected:
+            screen[60 + 52 * n : 104 + 52 * n, 20:680] = 224
+        cv2.putText(screen, name, (100, 88 + 52 * n), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (70, 70, 70), 1, cv2.LINE_AA)
+    return cv2.imencode('.png', screen)[1].tobytes(), [_text(name, 158, 82 + 52 * n) for n, name in enumerate(names)]
+
+
+def test_a_fairly_similar_place_is_enough_to_use_the_text_on_the_target(tmp_path):
+    """A highlighted row looks less like its image than the next row does."""
+    png, texts = _rows()
+    crop = choose_crop(png, (158, 134))
+    assert SIMILAR <= crop.lookalike < LOOKALIKE and crop.unclear and not crop.ambiguous
+    recorder = PlaybookRecorder(tmp_path / 'p.play.yaml')
+    recorder.record_click(png, 158, 134, 'file')
+    recorder.use_texts(png, texts)
+    assert parse_playbook(recorder.finalize()).actions[1].target.text == r'^note_159\.txt$'
+
+
+def test_a_fairly_similar_place_is_no_reason_for_text_beside_it(tmp_path):
+    png, texts = _rows()
+    recorder = PlaybookRecorder(tmp_path / 'p.play.yaml')
+    recorder.record_click(png, 158, 134, 'file')
+    recorder.use_texts(png, [{**texts[1], 'x': 400}])
+    assert parse_playbook(recorder.finalize()).actions[1].target.image
+
+
 def test_a_unique_image_stays(tmp_path, ui):
-    x, y = _center(ui.widgets['Open Case'])
-    _, click = _recorded_with(tmp_path, ui, 'Open Case', [_text('Open Case', x, y)])
+    x, y = _center(ui.widgets['OK'])
+    _, click = _recorded_with(tmp_path, ui, 'OK', [_text('OK', x, y)])
     assert click.target.image and not click.target.text
 
 
@@ -220,3 +250,36 @@ def test_an_empty_place_has_no_name_below(tmp_path):
     recorder.record_click(png, 326, 170, 'nothing')
     recorder.use_texts(png, [_text('three.txt', 326, 210)])
     assert not parse_playbook(recorder.finalize()).actions[1].target.text
+
+
+def test_an_empty_place_is_found_from_something_near_it(tmp_path):
+    """Clicking into an empty document: a picture of it is white, and no search finds that."""
+    screen = np.full((800, 1200, 3), 255, np.uint8)
+    cv2.putText(screen, 'New Document', (520, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (40, 40, 40), 2, cv2.LINE_AA)
+    cv2.putText(screen, 'Far away', (20, 780), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (40, 40, 40), 2, cv2.LINE_AA)
+    crop = choose_crop(cv2.imencode('.png', screen)[1].tobytes(), (600, 420))
+    assert crop.unique and not crop.empty and crop.box[3] < 130
+    assert (crop.center[0] + crop.offset[0], crop.center[1] + crop.offset[1]) == (600, 420)
+
+
+def test_a_blank_screen_has_nothing_to_start_from():
+    blank = cv2.imencode('.png', np.full((400, 600, 3), 255, np.uint8))[1].tobytes()
+    assert not choose_crop(blank, (300, 200)).unique
+
+
+def _scrolled(tmp_path, before):
+    png, texts = _rows()
+    recorder = PlaybookRecorder(tmp_path / 'p.play.yaml')
+    recorder.record_scroll('down', 8, 'scroll down', before)
+    recorder.record_click(png, 158, 134, 'file')
+    recorder.use_texts(png, texts)
+    return parse_playbook(recorder.finalize()).actions[0]
+
+
+def test_a_scroll_that_brought_the_target_into_view_looks_for_it(tmp_path):
+    empty = cv2.imencode('.png', np.full((400, 700, 3), 255, np.uint8))[1].tobytes()
+    assert _scrolled(tmp_path, empty).until.text == r'^note_159\.txt$'
+
+
+def test_a_scroll_with_the_target_in_view_stays(tmp_path):
+    assert _scrolled(tmp_path, _rows()[0]).until is None

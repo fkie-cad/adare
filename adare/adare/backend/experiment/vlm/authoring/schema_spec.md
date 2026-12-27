@@ -128,6 +128,8 @@ step fails. `click` also takes `retries:` (re-click while verify fails).
 ### scroll
 ```yaml
 - scroll: { direction: down, amount: 3, description: scroll the page }
+# scrolls on until the target is visible (and back if the end is reached); prefer it in lists
+- scroll: { direction: down, amount: 3, until: { text: report.pdf }, description: scroll to the report }
 ```
 
 ### wait_until  (the synchronization primitive — use before every click)

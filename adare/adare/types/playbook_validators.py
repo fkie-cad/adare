@@ -261,6 +261,9 @@ class VariableUsageValidator(PlaybookValidator):
         # Check target fields (ClickAction, GotoAction, etc.)
         if hasattr(action, 'target') and action.target:
             self._extract_from_target(action.target, 'target', action_index, action_type, references)
+        until = getattr(action, 'until', None)
+        if until:
+            self._extract_from_target(until, 'until', action_index, action_type, references)
 
         # ClickAction.verify targets
         click_verify = getattr(action, 'verify', None)

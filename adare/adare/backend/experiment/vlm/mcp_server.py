@@ -333,10 +333,11 @@ class GuiMcpServer:
         return result
 
     async def scroll(self, direction: str, amount: int = 3, *, describe: str = '') -> dict[str, Any]:
+        before = self._last_png
         result = await self._executor.scroll(direction, int(amount))
         self._last_png = None
         if self._recording:
-            self._recorder.record_scroll(direction, int(amount), describe)
+            self._recorder.record_scroll(direction, int(amount), describe, before)
         return result
 
     async def wait(self, seconds: float) -> dict[str, Any]:

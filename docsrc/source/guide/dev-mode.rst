@@ -356,6 +356,9 @@ What you did freely is turned into steps that do not depend on your timing or on
   spreadsheets), or goes from the text in the same line to it, so the step still works
   after the list scrolled. It uses only text that is on the screen once, that is read the same twice, and
   that does not change by itself like a time. Otherwise it keeps the image.
+- **Scrolling has a goal.** If the next target only came into view by scrolling, the step gets ``until`` and
+  scrolls as far as it takes, also if the list is longer or shorter in the replay.
+- **Empty places** (an empty document) are clicked at a distance from the nearest place that has something to see.
 - **Pauses become checks.** ADARE looks for what appeared in the pause and gives a replay three times
   as long. Time to think is dropped.
 - **Typed text is one step**, without the typos you corrected.
