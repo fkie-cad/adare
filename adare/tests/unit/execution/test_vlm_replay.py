@@ -12,7 +12,6 @@ from fastmcp import FastMCP
 from PIL import Image
 
 from adare.backend.experiment.execution import gui_executor_factory
-from adare.backend.experiment.vlm import recorder as recorder_module
 from adare.backend.experiment.vlm import replay
 from adare.backend.experiment.vlm.exceptions import VLMError
 from adare.backend.experiment.vlm.recorder import PlaybookRecorder
@@ -52,12 +51,15 @@ class _Client:
         return self.reply
 
 
+def _click_next(recorder: PlaybookRecorder) -> None:
+    recorder.record_click(_png(), 300, 200, 'Next button', wait=0.2)
+
+
 @pytest.fixture
 def replayed(tmp_path, monkeypatch):
     """Replay a recorded click (and more); ``found`` tells whether its image is on the screen."""
     gui = _Gui()
     monkeypatch.setattr(gui_executor_factory, 'create_gui_executor', lambda *_a, **_k: gui)
-    monkeypatch.setattr(recorder_module, '_CLICK_WAIT_TIMEOUT', 0.2)
 
     def parse_without_delays(path):
         playbook = parse_playbook(path)
@@ -70,7 +72,7 @@ def replayed(tmp_path, monkeypatch):
 
     async def run(found, record=None, **options):
         recorder = PlaybookRecorder(tmp_path / 'p.play.yaml', goal='install')
-        (record or (lambda r: r.record_click(_png(), 300, 200, 'Next button')))(recorder)
+        (record or _click_next)(recorder)
         path = recorder.finalize()
         server = FastMCP('cv')
 
@@ -110,7 +112,7 @@ async def test_a_healed_click_makes_up_for_its_gate(replayed, tmp_path):
 
     def record(recorder):
         nonlocal crop_before
-        recorder.record_click(_png(), 300, 200, 'Next button')
+        _click_next(recorder)
         crop_before = next(recorder.img_dir.iterdir()).read_bytes()
 
     result, gui = await replayed(found=False, record=record, heal=True, client=_Client())
@@ -124,7 +126,7 @@ async def test_a_healed_click_makes_up_for_its_gate(replayed, tmp_path):
 async def test_nothing_runs_after_a_failed_step(replayed):
     def record(recorder):
         recorder.record_wait('the partitioning screen', timeout=0.2)
-        recorder.record_click(_png(), 300, 200, 'Next button')
+        _click_next(recorder)
 
     result, gui = await replayed(found=False, record=record, heal=True, client=_Client())
     assert not result.success and [failure['index'] for failure in result.failures] == [0]
