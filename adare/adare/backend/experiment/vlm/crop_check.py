@@ -8,6 +8,7 @@ center to the clicked point (at a screen edge the crop cannot be centered on the
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
@@ -26,6 +27,8 @@ _SAME_PLACE = 12
 #: (width, height) of the crops to try. Small ones first: they hold less that changes, like a clock next
 #: to a tray icon. Wider before higher: what tells rows of a list apart is beside the click.
 _SIZES = ((64, 64), (128, 64), (220, 64), (330, 64), (220, 128), (330, 200), (480, 320))
+#: Moves of the smallest crop (pixels), to leave out what is beside the place, like the edge of a message
+_SHIFTS = ((0, -10), (0, 10), (-10, 0), (10, 0), (0, -22), (0, 22), (-22, 0), (22, 0))
 #: What an empty place is found from: a crop of this size, with this many pixels on edges, on a grid of this width
 _ANCHOR, _ANCHOR_DETAIL, _ANCHOR_GRID, _MAX_ANCHORS = (128, 64), 200, 16, 40
 
@@ -43,6 +46,8 @@ class ClickCrop:
     #: The place itself has a copy; if the crop is unique, then only by what is around the place
     repeats: bool = False
     empty: bool = False  # it shows nothing, no search finds it
+    #: If only a detail sets this crop apart: a smaller one without it, to be told from the others by its position
+    by_position: ClickCrop | None = None
 
     @property
     def unclear(self) -> bool:
@@ -85,11 +90,39 @@ def choose_crop(screenshot_png: bytes, point: tuple[int, int], element: list[int
             return crop
         crops.append(crop)
     if distinct := next((crop for crop in crops if crop.unique), None):
+        shown = [crop for crop in crops if not crop.empty]
+        distinct.by_position = next((crop for crop in shown if crop.apart), shown[0])
         return distinct
     if crops[-1].empty and (anchor := _nearest_anchor(screen, point)):
         return anchor
     log.warning('Click at %s: other places of the screen look like its crop', point)
     return next((crop for crop in crops if crop.apart), crops[0])
+
+
+def other_crops(screenshot_png: bytes, point: tuple[int, int], crop: ClickCrop) -> Iterator[ClickCrop]:
+    """More crops for a click whose *crop* a search does not find at its place, the best first.
+
+    Around a place that repeats, a crop is unique only by what is beside it: smaller ones without that come first.
+    """
+    import cv2
+    import numpy as np
+
+    screen = cv2.imdecode(np.frombuffer(screenshot_png, np.uint8), cv2.IMREAD_COLOR)
+    height, width = screen.shape[:2]
+    w, h = _SIZES[0]
+    moved = [(point[0] - w // 2 + dx, point[1] - h // 2 + dy) for dx, dy in _SHIFTS]
+    small = [[x, y, x + w, y + h] for x, y in moved if 0 <= x <= width - w and 0 <= y <= height - h]
+    larger = [box for box in _boxes(point, None, width, height) if box != crop.box]
+    for box in small + larger if crop.repeats else larger + small:
+        other = _crop(screen, point, box)
+        other.repeats = crop.repeats
+        if not other.empty:
+            yield other
+
+
+def is_same_place(crop: ClickCrop, place: tuple[int, int]) -> bool:
+    """Whether a match centered at *place* is where the crop was taken."""
+    return all(abs(a - b) <= _SAME_PLACE for a, b in zip(crop.center, place, strict=True))
 
 
 def is_visible(screenshot_png: bytes, picture_png: bytes) -> bool:

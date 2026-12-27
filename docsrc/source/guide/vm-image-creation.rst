@@ -192,7 +192,7 @@ playbook):
        --out experiments/files.play.yaml     # drives the VM; records a playbook
 
 The recorded ``.play.yaml`` is an ordinary ADARE playbook. Replay it
-deterministically (no LLM) via ``adare dev playbook <session> -f files.play.yaml``
+deterministically (no LLM) via ``adare dev playbook -s <session> -f files.play.yaml``
 or the normal engine with ``adare experiment run <exp> -e <env> --gui-mode host``.
 A raw drive (no ``--out``) needs only the VLM; recording a playbook whose steps
 use image/text targets also relies on the CV server (already up in a dev session).

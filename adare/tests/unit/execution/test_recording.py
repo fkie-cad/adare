@@ -14,6 +14,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
+from adare.backend.experiment.vlm.effect_choice import ScreenSearch
 from adare.backend.recording import capture
 from adare.backend.recording.capture import Recording, RecordingError, SessionRecorder
 from adare.backend.recording.convert import _Converter, convert, nearest_text
@@ -131,10 +132,9 @@ def _kinds(actions):
 def test_the_steps_of_the_session(session):
     assert _kinds(session.actions) == [
         *('WaitUntil', 'Drag', 'WaitUntil', 'Click', 'WaitUntil', 'Click', 'Keyboard', 'WaitUntil', 'Click'),
-        'WaitUntil',  # the last screen
     ]
     assert session.actions[6].text == 'Case 7'
-    assert session.done.notes == [] and session.done.steps == 10
+    assert session.done.notes == [] and session.done.steps == 9
     assert '# Goal: open a case' in session.done.playbook.read_text()
 
 
@@ -153,7 +153,7 @@ def test_the_second_click_on_a_place_shows_what_the_first_one_did(tmp_path):
     person.click('OK')
     recording = Recording.load(person.finish())
     first, second = [g for g in recording.reader.gestures if g.kind == 'click']
-    converter = _Converter(recording, None, None)
+    converter = _Converter(recording, None, ScreenSearch())
     before = converter.untouched(first.point, first.started)
     assert converter._pointer_away(first.point, before.finished, before)
     assert (
@@ -187,7 +187,9 @@ def test_names_come_from_the_text_on_the_target(tmp_path, session):
         height, width = cv2.imdecode(np.frombuffer(png, np.uint8), 0).shape
         return [{'text': 'Report', 'x': width // 2, 'y': height // 2, 'confidence': 0.99}]
 
-    done = asyncio.run(convert(Recording.load(session.folder / 'recording'), tmp_path / 'p.yml', read_texts=read))
+    done = asyncio.run(
+        convert(Recording.load(session.folder / 'recording'), tmp_path / 'p.yml', search=ScreenSearch(read))
+    )
     actions = parse_playbook(done.playbook).actions
     assert actions[1].description == 'Report to Report' and actions[3].description == 'Report'
 
@@ -230,9 +232,9 @@ CLICK = {'click': {'target': {'image': 'a.png'}, 'verify': {'exists': {'image': 
     ('actions', 'more', 'replays', 'answers'),
     [
         ([CLICK], {'tests': [{}]}, (2, 2), ['yes'] * 5),
-        ([CLICK], {}, None, ['yes', 'yes', 'yes', 'no', 'no']),
-        ([CLICK], {}, (1, 3), ['yes', 'yes', 'yes', 'no', 'no']),
-        ([CLICK], {}, (1, 1), ['yes', 'yes', 'yes', 'no', 'partly']),
+        ([CLICK], {}, None, ['yes', 'yes', 'yes', 'partly', 'no']),
+        ([CLICK], {}, (1, 3), ['yes', 'yes', 'yes', 'partly', 'no']),
+        ([CLICK], {}, (1, 1), ['yes', 'yes', 'yes', 'partly', 'partly']),
         ([{'click': {'target': {'position': [1, 2]}}}, {'idle': {'duration': 3}}], {}, None,
          ['partly', 'partly', 'no', 'no', 'no']),
     ],
@@ -368,5 +370,5 @@ def test_the_command_converts_a_recording(tmp_path, session):
     out = tmp_path / 'again.yml'
     result = CliRunner().invoke(cli, ['dev', 'record', '--from', str(session.folder / 'recording'), '-o', str(out)])
     assert result.exit_code == 0, result.output
-    assert '✓ Steps wait for the screen' in result.output and len(parse_playbook(out).actions) == 10
+    assert '✓ Steps wait for the screen' in result.output and len(parse_playbook(out).actions) == 9
     assert json.loads(out.with_suffix('.meta.json').read_text())['steps']

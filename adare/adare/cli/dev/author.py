@@ -66,7 +66,7 @@ def exec_dev_author(arguments):
     if r.report_path:
         next_steps.append(f'View the screenshot report: {r.report_path}')
     if r.playbook_path:
-        next_steps.append(f'Replay it: adare dev playbook {session_id} -f {r.playbook_path}')
+        next_steps.append(f'Replay it: adare dev playbook -s {session_id} -f {r.playbook_path}')
 
     if r.success:
         print_success_message(

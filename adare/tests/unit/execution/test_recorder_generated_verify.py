@@ -1,17 +1,24 @@
 """The recorder derives ``verify:`` / step-done gates from the screens before and after a step."""
 
+import asyncio
+
 import cv2
 import numpy as np
 import pytest
 import yaml
 
-from adare.backend.experiment.vlm.effect_verify import derive_effect_crop
+from adare.backend.experiment.vlm.effect_verify import effect_crops
 from adare.backend.experiment.vlm.recorder import PlaybookRecorder
 from adare.types.playbook import parse_playbook
 
 pytestmark = pytest.mark.unit
 
 W, H = 1280, 800
+
+
+def derive_effect_crop(*screens):
+    effect = effect_crops(*screens)
+    return (effect.crops[0] if effect.crops else None), effect.reason
 
 
 def png(*rects, noise=None) -> bytes:
@@ -78,9 +85,9 @@ def test_recorder_adds_verify_to_the_click(tmp_path):
     rec = PlaybookRecorder(tmp_path / 'p.yml')
     before = png()
     rec.record_click(before, 620, 360, 'open dialog')
-    assert rec.attach_effect(before, png(DIALOG), png(DIALOG))
+    assert asyncio.run(rec.attach_effect(before, png(DIALOG), png(DIALOG)))
     rec.record_key('ctrl+s', 'save')
-    assert not rec.attach_effect(png(DIALOG), png(DIALOG), png(DIALOG))  # nothing changed
+    assert not asyncio.run(rec.attach_effect(png(DIALOG), png(DIALOG), png(DIALOG)))  # nothing changed
     path = rec.finalize()
 
     doc = yaml.safe_load(path.read_text())
@@ -94,7 +101,7 @@ def test_recorder_adds_verify_to_the_click(tmp_path):
 def test_recorder_step_done_gate(tmp_path):
     rec = PlaybookRecorder(tmp_path / 'p.yml')
     rec.record_key('super', 'menu')
-    assert rec.record_step_done(png(), png(DIALOG), png(DIALOG), 'done when the dialog is open')
+    assert asyncio.run(rec.record_step_done(png(), png(DIALOG), png(DIALOG), 'done when the dialog is open'))
     gate = rec._actions[-1]['wait_until']
     assert gate['condition']['exists']['image'].endswith('_done.png')
     assert gate['description'] == 'step done: done when the dialog is open'
@@ -104,6 +111,6 @@ def test_rollback_drops_generated_checks(tmp_path):
     rec = PlaybookRecorder(tmp_path / 'p.yml')
     mark = rec.mark()
     rec.record_click(png(), 620, 360, 'x')
-    rec.attach_effect(png(), png(DIALOG), png(DIALOG))
+    asyncio.run(rec.attach_effect(png(), png(DIALOG), png(DIALOG)))
     rec.rollback(mark)
     assert rec.action_count == 0

@@ -46,7 +46,9 @@ def exec_dev_record(arguments):
             handle_api_error(result)  # exits
         replays = None
         if _parse_validate(result.data.playbook) and baseline:
-            replays, _ = verify_by_replays(api, session_id, result.data.playbook, arguments.replays)
+            replays, _ = verify_by_replays(
+                api, session_id, result.data.playbook, arguments.replays, result.data.recording
+            )
         _report(result.data, replays)
         if replays and replays[0] < replays[1]:
             exit(1)

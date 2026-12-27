@@ -64,6 +64,7 @@ class McpServingMixin:
         from adare.backend.experiment.execution.qemu_host_gui_executor import QEMUHostGUIExecutor
         from adare.backend.experiment.target_resolver import MCPTargetResolver
         from adare.backend.experiment.vlm import GuiMcpServer
+        from adare.backend.experiment.vlm.effect_choice import screen_search
         from adare.config.server import GUI_MCP_HOST, GUI_MCP_PORT
 
         session = await self._manager.get_or_restore_session(request.session_id)
@@ -101,6 +102,7 @@ class McpServingMixin:
             catalog=catalog,
             base_dir=output_dir,
             cv_url=cv_url,
+            search=screen_search(cv_url),
         )
 
         host = request.host or GUI_MCP_HOST

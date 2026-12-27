@@ -344,13 +344,15 @@ Recording Your Own Session
 
    adare dev record -o experiments/open-case/playbook.yml --goal "open a case and save it"
 
-Work in the VM window, then press ``Ctrl+C`` in the terminal. Nothing is installed or run in the
-guest: QEMU logs the inputs, and ADARE watches the screen from the host (QEMU only).
+Work in the VM window, then press ``Ctrl+C`` in the terminal. QEMU logs the inputs, and ADARE watches
+the screen from the host (QEMU only). While you work nothing runs in the guest; before and after it, the
+ADARE agent lists the files of the user.
 
 What you did freely is turned into steps that do not depend on your timing or on positions:
 
 - **Targets are images**, cut from the screen before the pointer came near, so that no highlight or
-  tooltip is in them. A crop grows until only one place on the screen looks like it.
+  tooltip is in them. A crop grows until only one place on the screen looks like it, and the search of a replay has
+  to find it at your click. Otherwise ADARE tries other crops, and warns if none works.
 - **Text helps where images do not.** Rows of a list, equal checkboxes and empty cells look alike. ADARE
   then clicks the text on the place or the name below an icon, names the ``cell`` by its row and column (tables with a header,
   spreadsheets), or goes from the text in the same line to it, so the step still works
@@ -361,10 +363,16 @@ What you did freely is turned into steps that do not depend on your timing or on
 - **Empty places** (an empty document) are clicked at a distance from the nearest place that has something to see.
 - **Pauses become checks.** ADARE looks for what appeared in the pause and gives a replay three times
   as long. Time to think is dropped.
+- **Each check can fail.** A picture is only used as a check if a search does not find it on the screen
+  before the step, and if it shows no time or size. If no picture passes, a new text is checked, such as
+  ``"log_114.txt" selected``. A step for which neither exists is listed as not checked.
+- **Changed files become tests.** For up to 5 files that you created or deleted, the playbook gets
+  ``standard.file_exists`` and ``standard.file_does_not_exist`` tests. Hidden folders and ``AppData`` are left out.
 - **Typed text is one step**, without the typos you corrected.
 
-ADARE then restores the VM and replays the playbook (``--replays``, default 3), and rates it. The agent's
-playbooks get the same rating:
+ADARE then restores the VM and replays the playbook (``--replays``, default 3), and rates it. A replay
+that ran through but created, deleted or changed other files than you did counts as failed, and the
+differences are listed. The agent's playbooks get the same rating:
 
 .. code-block:: text
 
@@ -372,7 +380,7 @@ playbooks get the same rating:
      ✓ Each target is unique on its screen
      ✓ Steps wait for the screen
      ~ The effect of each step is checked: not for step 6
-     ~ The goal is checked at the end: only the last screen; add a test
+     ✓ The goal is checked at the end: 2 tests
      ✓ It works again from the same start: 3 of 3 replays worked
 
 What a playbook cannot repeat is listed as a warning, such as ``Ctrl`` held during a click.

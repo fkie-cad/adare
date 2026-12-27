@@ -149,11 +149,11 @@ class SessionManagementMixin:
             state = session.get_state()
 
             next_steps = [
-                f"Execute single action: adare dev action {session_id} -y '<action_yaml>'",
-                f"Execute playbook: adare dev playbook {session_id} -f <playbook.yml>",
-                f"View session state: adare dev state {session_id}",
+                f"Execute single action: adare dev action -s {session_id} -y '<action_yaml>'",
+                f"Execute playbook: adare dev playbook -s {session_id} -f <playbook.yml>",
+                f"View session state: adare dev state -s {session_id}",
                 f"Reset session: adare dev reset soft -s {session_id}  (or reset hard)",
-                f"Stop session: adare dev stop {session_id}",
+                f"Stop session: adare dev stop -s {session_id}",
             ]
 
             tip = "Use 'adare dev checkpoint create' to save snapshots before risky operations"
@@ -244,8 +244,8 @@ class SessionManagementMixin:
                     "SESSION_ALREADY_RUNNING",
                     f"Session '{session_id}' is already running",
                     [
-                        f"Use existing session: adare dev action {session_id} -y '<action>'",
-                        f"Or stop and restart: adare dev stop {session_id}",
+                        f"Use existing session: adare dev action -s {session_id} -y '<action>'",
+                        f"Or stop and restart: adare dev stop -s {session_id}",
                     ],
                 )
 
@@ -283,11 +283,11 @@ class SessionManagementMixin:
             checkpoints = self._db_api.list_checkpoints(session_id)
 
             next_steps = [
-                f"Execute single action: adare dev action {session_id} -y '<action_yaml>'",
-                f"Execute playbook: adare dev playbook {session_id} -f <playbook.yml>",
-                f"View session state: adare dev state {session_id}",
+                f"Execute single action: adare dev action -s {session_id} -y '<action_yaml>'",
+                f"Execute playbook: adare dev playbook -s {session_id} -f <playbook.yml>",
+                f"View session state: adare dev state -s {session_id}",
                 f"Reset session: adare dev reset soft -s {session_id}  (or reset hard)",
-                f"Stop session: adare dev stop {session_id}",
+                f"Stop session: adare dev stop -s {session_id}",
             ]
 
             tip = f"Session resumed with {len(state.current_variables)} variables and {len(checkpoints)} checkpoints preserved"

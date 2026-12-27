@@ -46,3 +46,17 @@ async def test_soft_reset_restores_the_snapshot_in_a_worker_thread():
     assert result.success
     assert seen['args'] == ('/tmp/ram.save', '/tmp/disk.qcow2')
     assert seen['thread'] is not threading.main_thread()
+
+
+@pytest.mark.asyncio
+async def test_a_playbook_runs_over_the_connection_a_checkpoint_opened():
+    session = DevModeSession(session_id='s', project_path=Path('/tmp/project'), environment_name='env')
+    session.playbook_controller = controller = MagicMock(client=None)
+    session.experiment_ctx = MagicMock(spec=ExperimentRunCtx)
+    session.experiment_ctx.client = client = object()
+    assert (await session._ensure_playbook_controller()).success
+    controller.update_websocket_client.assert_called_once_with(client)
+
+    controller.client = client
+    assert (await session._ensure_playbook_controller()).success
+    controller.update_websocket_client.assert_called_once()

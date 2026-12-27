@@ -18,6 +18,7 @@ from adare.core.dto.devmode import (
     DevCheckpointCreateRequest,
     DevCheckpointDeleteRequest,
     DevCheckpointRestoreRequest,
+    DevCompareFilesRequest,
     DevGuiAgentRequest,
     DevPlaybookExecuteRequest,
     DevSessionStartRequest,
@@ -336,13 +337,14 @@ def _create_verify_baseline(api, session_id):
     could not be created (caller degrades to parse-only validation).
     """
     print('→ Snapshotting the VM as a baseline for --verify (replay starts here) ...')
-    result = api.devmode.create_checkpoint(
-        DevCheckpointCreateRequest(
-            session_id=session_id,
-            name=VERIFY_CHECKPOINT,
-            description='pre-agent baseline for --verify',
-        )
+    request = DevCheckpointCreateRequest(
+        session_id=session_id, name=VERIFY_CHECKPOINT, description='pre-agent baseline for --verify'
     )
+    result = api.devmode.create_checkpoint(request)
+    if not result.success and result.error and 'already exists' in result.error.message:
+        # Left over from a run that was killed. The name is only used here, and its state is of no use any more.
+        _delete_verify_baseline(api, session_id)
+        result = api.devmode.create_checkpoint(request)
     if not result.success:
         msg = result.error.message if result.error else 'unknown error'
         log.warning('Could not create --verify baseline checkpoint: %s', msg)
@@ -424,8 +426,10 @@ def _verify_by_replay(api, session_id, playbook_path):
     return result.data
 
 
-def verify_by_replays(api, session_id, playbook_path, count):
+def verify_by_replays(api, session_id, playbook_path, count, recording=None):
     """Replay up to *count* times, each from the baseline; stop at the first that fails.
+
+    With the *recording* of a person, a replay that changed other files than the person has failed too.
 
     Returns ``((worked, wanted), last replay)``, or ``(None, None)`` if none could run.
     """
@@ -437,10 +441,27 @@ def verify_by_replays(api, session_id, playbook_path, count):
         if replay is None:
             break
         last = replay
-        if not _replay_ok(replay):
+        if not _replay_ok(replay) or (recording and not _same_files(api, session_id, recording)):
             break
         worked += 1
     return ((worked, count), last) if last else (None, None)
+
+
+def _same_files(api, session_id, recording):
+    """Whether the replay changed the same files as the person; true if that cannot be told."""
+    result = api.devmode.compare_files(DevCompareFilesRequest(session_id, recording))
+    if not result.success:
+        print(f'⚠ Files not compared with the recording: {result.error.message}')
+        return True
+    if not result.data:
+        print('  ✓ same files changed as in the recording')
+        return True
+    print('✗ The replay ran through, but it changed other files than you did:')
+    for difference in result.data[:10]:
+        print(f'    {difference}')
+    if len(result.data) > 10:
+        print(f'    ... and {len(result.data) - 10} more')
+    return False
 
 
 def print_criteria(playbook_path, replays):
@@ -548,9 +569,9 @@ def _agent_next_steps(r, exp, as_experiment, session_id, ephemeral, keep):
     if exp is not None:
         next_steps.append(f'Files created — load it later with: adare experiment load {as_experiment}')
         if session_persists:
-            next_steps.append(f'Replay it now: adare dev playbook {session_id} -f {exp.playbookfile}')
+            next_steps.append(f'Replay it now: adare dev playbook -s {session_id} -f {exp.playbookfile}')
     elif r.playbook_path and session_persists:
-        next_steps.append(f'Replay it: adare dev playbook {session_id} -f {r.playbook_path}')
+        next_steps.append(f'Replay it: adare dev playbook -s {session_id} -f {r.playbook_path}')
 
     if ephemeral and keep:
         next_steps.append(f'VM kept running — drive it again: adare dev agent -s {session_id} --goal "..."')

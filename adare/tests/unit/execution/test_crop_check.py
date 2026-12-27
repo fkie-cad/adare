@@ -244,6 +244,31 @@ def test_an_icon_is_found_by_the_name_below_it(tmp_path):
     assert target.text == r'^three\.txt$' and (target.offset.x, target.offset.y) == (0, -39)
 
 
+@pytest.mark.parametrize('covered', [False, True])
+def test_an_icon_whose_name_is_covered_is_found_by_its_position(tmp_path, covered):
+    """What sets it apart from the other icons is the message over the names, which is gone in a moment."""
+    png, texts = _icons()
+    screen = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+    cv2.rectangle(screen, (40, 126), (860, 154), (60, 60, 60), -1)
+    cv2.putText(screen, 'trash', (190, 145), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+    png = cv2.imencode('.png', screen)[1].tobytes()
+    recorder = PlaybookRecorder(tmp_path / 'p.play.yaml')
+    recorder.record_click(png, 326, 100, 'file')
+    recorder.use_texts(png, [_text('trash', 210, 140)] if covered else texts)
+    target = parse_playbook(recorder.finalize()).actions[1].target
+    if covered:
+        assert target.image and (target.strategy.x, target.strategy.y) == (326, 100)
+    else:
+        assert target.text == r'^three\.txt$'
+
+
+def test_names_side_by_side_in_a_grid_are_not_one_line(tmp_path):
+    names = [_text(name, x, 139, width=86, height=29) for name, x in (('log_1.txt', 213), ('log_2.txt', 326))]
+    assert usable_texts(names) == names
+    split = [_text('log', 200, 139, width=30, height=20), _text('file', 238, 139, width=30, height=20)]
+    assert usable_texts(split) == []  # one name, read in two parts
+
+
 def test_an_empty_place_has_no_name_below(tmp_path):
     png, texts = _icons()
     recorder = PlaybookRecorder(tmp_path / 'p.play.yaml')

@@ -127,6 +127,10 @@ class DevModeAPI:
         """Turn an earlier recording into a playbook again."""
         return self._service.convert_recording(request)
 
+    def compare_files(self, request):
+        """Whether the session VM changed the same files as the person in a recording."""
+        return self._service.compare_files(request)
+
     def serve_mcp(self, request):
         """Serve the session VM as a GUI-automation MCP server (blocking)."""
         return self._service.serve_mcp(request)

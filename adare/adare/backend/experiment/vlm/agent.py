@@ -28,9 +28,9 @@ from ..execution.gui_executor_interface import AbstractGUIExecutor
 from . import actions as A
 from .actions import AgentAction, parse_action
 from .client import VLMClient
+from .effect_choice import ScreenSearch
 from .exceptions import AgentError, PlaybookRecordingError, VLMError
 from .recorder import PlaybookRecorder
-from .text_target import TextReader, read_reliably
 from .visual_log import annotate_click_png
 from .visual_log import label_font as _label_font  # noqa: F401 - text_author imports it from here
 
@@ -189,8 +189,8 @@ class GuiAgent:
             self._steps_dir = self.run_dir / 'steps'
             self._steps_dir.mkdir(parents=True, exist_ok=True)
 
-        #: Reads the text of a screen for recorded targets (see ``text_target``)
-        self.read_texts: TextReader | None = None
+        #: Reads and searches a screen for recorded targets and checks
+        self.search = ScreenSearch()
         self._history: list[str] = []
         self._records: list[StepRecord] = []
         # Set by ``execute_subgoal`` while the reactive loop is scoped to one
@@ -530,7 +530,7 @@ class GuiAgent:
         res = await self.executor.drag(*start, *end)
         if self.recorder:
             self.recorder.record_drag(pre_png, start, end, action.describe, action.to_describe)
-            await self._use_texts(pre_png)
+            await self.recorder.settle_targets(pre_png, self.search)
             await self._attach_effect(pre_png, res)
         return str(res.get('status', 'unknown'))
 
@@ -553,7 +553,7 @@ class GuiAgent:
                     double=double,
                     bbox=action.crop_bbox,
                 )
-                await self._use_texts(pre_png)
+                await self.recorder.settle_targets(pre_png, self.search)
                 await self._attach_effect(pre_png, res)
             return res.get('status', 'unknown')
         if kind == A.DRAG:
@@ -607,11 +607,6 @@ class GuiAgent:
             return status
         return 'unknown'
 
-    async def _use_texts(self, pre_png: bytes) -> None:
-        """Read the screen only if the image of the step just recorded is not clear enough."""
-        if self.recorder and self.read_texts and self.recorder.unclear:
-            self.recorder.use_texts(pre_png, await read_reliably(self.read_texts, pre_png))
-
     async def _attach_effect(self, pre_png: bytes, res: dict) -> None:
         """Let the recorder derive a ``verify:`` for the step just recorded (best-effort)."""
         if not (self.generate_verify and self.recorder) or res.get('status') != 'success':
@@ -624,7 +619,7 @@ class GuiAgent:
         except AgentError as exc:
             log.warning('No generated verify (screenshot failed: %s)', exc)
             return
-        self.recorder.attach_effect(pre_png, after, confirm)
+        await self.recorder.attach_effect(pre_png, after, confirm, search=self.search)
 
     # -- documentation ------------------------------------------------------
 

@@ -32,15 +32,17 @@ Text = dict[str, Any]
 
 _MIN_READ = 0.9  # confidence of the text recognition
 _MIN_LENGTH = 3
+_WORD_GAP = 0.7  # of the height of a line; names of icons in a grid are further apart
 _DRAWN = 30  # brightness levels between the parts of an icon; an empty place has less
 _SHIFT = 37, 23  # pixels, to read a screen a second time
-_CHANGES = re.compile(
+#: What changes by itself
+CHANGES = re.compile(
     r'\d{1,2}[:.]\d{2}(?!\w)'  # time, also part of a date
     r'|\d{4}-\d\d|\d\d?/\d\d?/\d{2,4}'
-    r'|\d\s*(%|[kmgt]i?b\b|bytes|items?\b|seconds?|minutes?)'
-    r'|^[\W\d]+$',  # only numbers
+    r'|\d\s*(%|[kmgt]i?b\b|bytes|items?\b|seconds?|minutes?)',
     re.IGNORECASE,
 )
+_ONLY_NUMBERS = re.compile(r'[\W\d]+')
 _MAX_BELOW, _CENTERED = 70, 12  # pixels from an icon down to its name, and to the side
 _MAX_BESIDE, _SAME_LINE = 900, 10  # pixels from a place to the text beside it: along the line, across
 
@@ -98,7 +100,8 @@ def usable_texts(texts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if lines.count(line) == 1
         and text.get('confidence', 0) >= _MIN_READ
         and len(line) >= _MIN_LENGTH
-        and not _CHANGES.search(line)
+        and not CHANGES.search(line)
+        and not _ONLY_NUMBERS.fullmatch(line)
         and not any(_continues(text, other) for other in texts if other is not text)
     ]
 
@@ -111,7 +114,7 @@ def _continues(text: dict[str, Any], other: dict[str, Any]) -> bool:
     """Is *other* so close in the same line that both may be read as one the next time?"""
     (width, height), (other_width, _) = _size(text), _size(other)
     gap = abs(text['x'] - other['x']) - (width + other_width) / 2
-    return bool(abs(text['y'] - other['y']) < height / 2 and gap < height)
+    return bool(abs(text['y'] - other['y']) < height / 2 and gap < _WORD_GAP * height)
 
 
 def target_by_text(png: bytes, point: Point, texts: list[Text], *, beside: bool = True) -> dict[str, Any] | None:
@@ -155,7 +158,12 @@ def _is_on(point: Point, text: dict[str, Any]) -> bool:
 
 def _exactly(text: str) -> str:
     """A pattern for a line that is this text and nothing more."""
-    return '^' + re.sub(r'([\\.^$*+?{}\[\]|()])', r'\\\1', text.strip()) + '$'
+    return f'^{escaped(text.strip())}$'
+
+
+def escaped(text: str) -> str:
+    """*text* for a pattern; unlike ``re.escape`` it leaves spaces and dashes readable."""
+    return re.sub(r'([\\.^$*+?{}\[\]|()])', r'\\\1', text)
 
 
 def _offset(point: Point, text: dict[str, Any]) -> dict[str, Any]:

@@ -34,6 +34,8 @@ from PIL import Image
 
 from adare.backend.experiment.target_resolver import TargetResolutionError
 
+from .effect_choice import ScreenSearch
+
 log = logging.getLogger(__name__)
 
 #: Wait after a recorded click/keyboard step before reading the screen it produced
@@ -68,6 +70,7 @@ class GuiMcpServer:
         cv_url: str = 'http://localhost:13109/mcp',
         server_name: str = 'adare-gui',
         recorder_factory: Any | None = None,
+        search: ScreenSearch | None = None,
     ):
         self._executor = executor
         self._resolver = resolver
@@ -75,6 +78,7 @@ class GuiMcpServer:
         self._base_dir = Path(base_dir)
         self._cv_url = cv_url
         self._server_name = server_name
+        self._search = search or ScreenSearch(self._read_texts)
         if recorder_factory is None:
             from adare.backend.experiment.vlm.recorder import PlaybookRecorder
 
@@ -269,7 +273,7 @@ class GuiMcpServer:
         except RuntimeError as exc:
             log.warning('No generated verify (screenshot failed: %s)', exc)
             return
-        self._recorder.attach_effect(before_png, after, confirm)
+        await self._recorder.attach_effect(before_png, after, confirm, search=self._search)
 
     async def click(self, x: int, y: int, *, button: str = 'left', describe: str = '') -> dict[str, Any]:
         png = (self._last_png or await self._capture()) if self._recording else None
@@ -284,7 +288,7 @@ class GuiMcpServer:
                 button='left' if button == 'double' else button,
                 double=(button == 'double'),
             )
-            await self._use_texts(png)
+            await self._recorder.settle_targets(png, self._search)
             await self._attach_effect(png, result)
         return result
 
@@ -299,19 +303,13 @@ class GuiMcpServer:
         self._last_png = None
         if self._recording and self._recorder:
             self._recorder.record_drag(png, start, end, describe or f'item at {start}', to_describe or f'{end}')
-            await self._use_texts(png)
+            await self._recorder.settle_targets(png, self._search)
             await self._attach_effect(png, result)
         return result
 
-    async def _use_texts(self, png: bytes) -> None:
-        if self._resolver and self._recorder and self._recorder.unclear:
-            from .text_target import read_reliably
-
-            async def read(screen: bytes) -> list[dict[str, Any]]:
-                texts = await self._resolver.dump_all_text(base64.b64encode(screen).decode())
-                return texts if isinstance(texts, list) else []
-
-            self._recorder.use_texts(png, await read_reliably(read, png))
+    async def _read_texts(self, screen: bytes) -> list[dict[str, Any]]:
+        texts = await self._resolver.dump_all_text(base64.b64encode(screen).decode()) if self._resolver else []
+        return texts if isinstance(texts, list) else []
 
     async def type_text(self, text: str, *, describe: str = '') -> dict[str, Any]:
         before = await self._capture() if self._recording else None

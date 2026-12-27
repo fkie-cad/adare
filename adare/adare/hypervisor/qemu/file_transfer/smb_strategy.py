@@ -35,6 +35,10 @@ SMB_GATEWAY = '10.0.2.4'
 SMB_SHARE_NAME = 'qemu'
 
 _WINDOWS_SETTLE_SECONDS = 5
+# After a snapshot restore the guest's connection to the share is dead. It is noticed after three of these
+# intervals, and until then whatever touches the share hangs: with the default of 60 s, the agent for 3 minutes.
+_LINUX_ECHO_SECONDS = 10
+_RECONNECT_SECONDS = 60
 _LINUX_MOUNT_SECONDS = 15.0  # how long a Linux guest gets until its network is up
 _MOUNT_RETRY_SECONDS = 0.5
 
@@ -47,6 +51,32 @@ def _file_states(root: Path) -> dict[str, tuple[int, int]]:
             st = path.stat()
             states[path.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
     return states
+
+
+async def reconnect_share(context: Any) -> None:
+    """Make a Linux guest connect to the share again after a snapshot restore.
+
+    The restored memory holds a connection that the host no longer knows. Until the guest notices, whatever
+    touches ``/adare`` hangs, such as the agent when it writes its log. Closing the connection makes the guest open a
+    new one, which took up to 23 s when measured.
+    """
+    if 'windows' in (context.guest_platform or '').lower():
+        return
+    started = time.monotonic()
+    try:
+        result = await context.vm.run_command(
+            "mount | grep -q ' /adare type cifs' || exit 0; "
+            f'sudo ss -K dst {SMB_GATEWAY} dport = 445 > /dev/null; '
+            f"timeout {_RECONNECT_SECONDS} sh -c 'until stat -f /adare > /dev/null 2>&1; do sleep 0.5; done'",
+            stop_event=context.user_interrupt_event,
+        )
+    except HypervisorException as e:
+        log.warning(f'Could not reconnect the shared folder after the restore: {e}')
+        return
+    if result.returncode == 0:
+        log.info(f"Shared folder answers {time.monotonic() - started:.1f}s after the restore")
+    else:
+        log.warning(f'The shared folder does not answer {_RECONNECT_SECONDS}s after the restore')
 
 
 class SMBStrategy(FileTransferStrategy):
@@ -303,7 +333,7 @@ class SMBStrategy(FileTransferStrategy):
         mount_cmd = (
             'sudo mkdir -p /adare && '
             f'sudo mount -t cifs //{SMB_GATEWAY}/{SMB_SHARE_NAME} /adare '
-            f'-o guest,vers=2.0,uid=0,gid=0'
+            f'-o guest,vers=2.0,uid=0,gid=0,echo_interval={_LINUX_ECHO_SECONDS}'
         )
 
         # A guest that just booted may not have its network yet: try at once and again until it has

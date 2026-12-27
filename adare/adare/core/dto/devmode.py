@@ -170,6 +170,14 @@ class DevRecordingConvertRequest:
 
 
 @dataclass
+class DevCompareFilesRequest:
+    """Request to compare the files in the VM with what the person did to them in a recording."""
+
+    session_id: str
+    recording: Path
+
+
+@dataclass
 class DevRecordingResult:
     """The playbook made from a recording."""
 

@@ -240,7 +240,7 @@ class PlanningAgent:
         except AgentError as exc:
             log.warning('No step-done gate (screenshot failed: %s)', exc)
             return
-        recorder.record_step_done(start_png, done_png, confirm_png, success)
+        await recorder.record_step_done(start_png, done_png, confirm_png, success, search=self.executor.search)
 
     def _plan_context(self, plan: Plan, index: int, hint: str) -> str:
         """The plan-wide context injected into the executor for this sub-goal."""

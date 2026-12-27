@@ -20,9 +20,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from adare.backend.experiment.vlm.effect_choice import ScreenSearch
 from adare.backend.experiment.vlm.recorder import PlaybookRecorder
-from adare.backend.experiment.vlm.text_target import TextReader, read_reliably
 
+from . import files
 from .capture import Recording, RecordingError, Screen
 from .inputs import Gesture, Point
 
@@ -74,10 +75,11 @@ def _patient(took: float, least: float) -> float:
 
 
 class _Converter:
-    def __init__(self, recording: Recording, recorder: PlaybookRecorder, read_texts: TextReader | None) -> None:
+    def __init__(self, recording: Recording, recorder: PlaybookRecorder, search: ScreenSearch) -> None:
         self.recording = recording
         self.recorder = recorder
-        self.read_texts = read_texts
+        self.read_texts = search.read_texts
+        self.search = search
         self.notes: list[str] = []
         self.wait = _GATE_WAIT  # for the target of the next step
 
@@ -143,9 +145,13 @@ class _Converter:
             await self._add(gesture)
             step = self.recorder.action_count
             self.notes += [f'Step {step}: {note}' for note in gesture.notes]
-            self._settle(gesture, following)
-        first, last = self.recording.screens[0], self.recording.screens[-1]
-        self.recorder.record_step_done(first.path.read_bytes(), last.path.read_bytes(), success='end of the recording')
+            await self._settle(gesture, following)
+        if not self.recorder.last_is_verified:
+            first, last = (self.recording.screens[i].path.read_bytes() for i in (0, -1))
+            await self.recorder.record_step_done(first, last, success='end of the recording', search=self.search)
+        if kept := files.load(self.recording.folder):
+            for test in files.file_tests(kept[1]):
+                self.recorder.add_test(**test)
 
     async def _add(self, gesture: Gesture) -> None:
         if gesture.kind in ('click', 'double', 'drag'):
@@ -160,8 +166,9 @@ class _Converter:
                 button = 'right' if gesture.button == 'right' else 'left'
                 double = gesture.kind == 'double'
                 self.recorder.record_click(png, *place, name, button=button, double=double, wait=self.wait)
-            if self.read_texts and self.recorder.unclear:
-                self.recorder.use_texts(png, await read_reliably(self.read_texts, png))
+            if not await self.recorder.settle_targets(png, self.search):
+                step = self.recorder.action_count
+                self.notes.append(f'Step {step}: a replay may not find {name}: a search of its picture ends elsewhere')
         elif gesture.kind == 'scroll':
             before = self.recording.screens[self._index(gesture.started)].path.read_bytes()
             self.recorder.record_scroll(gesture.text, gesture.amount, f'scroll {gesture.text}', before)
@@ -191,7 +198,7 @@ class _Converter:
         texts = await self.read_texts(picture.tobytes()) if self.read_texts and ok else []
         return nearest_text(texts, (_LOOK_X, _LOOK_Y)) or f'place at ({x}, {y})'
 
-    def _settle(self, gesture: Gesture, following: Gesture | None) -> None:
+    async def _settle(self, gesture: Gesture, following: Gesture | None) -> None:
         """Check what the step did to the screen, instead of waiting as long as the person did."""
         screens = self.recording.screens
         until = following.started if following else self.recording.ended
@@ -212,12 +219,13 @@ class _Converter:
         if next_change - after.finished < _SETTLED and screens[now - 1].started > gesture.ended:
             confirm = screens[now - 1].path.read_bytes()
         hovered = moved if moved != self.recording.reader.pointer(gesture.ended) else None
-        checked = self.recorder.attach_effect(
+        checked = await self.recorder.attach_effect(
             screens[before].path.read_bytes(),
             after.path.read_bytes(),
             confirm,
             timeout=_patient(took, _MIN_WAIT),
             hovered=self._pixel(hovered, after) if hovered else None,
+            search=self.search,
         )
         pause = until - gesture.ended
         waits_itself = checked or not following or following.kind in _POINTED
@@ -238,12 +246,16 @@ def nearest_text(texts: list[dict], place: tuple[int, int]) -> str | None:
 
 
 async def convert(
-    recording: Recording, playbook: Path, *, goal: str = '', read_texts: TextReader | None = None
+    recording: Recording,
+    playbook: Path,
+    *,
+    goal: str = '',
+    search: ScreenSearch | None = None,
 ) -> Converted:
     """Write the playbook (with ``img/`` and the sidecar) for *recording*."""
     if not recording.reader.gestures:
         raise RecordingError('nothing was clicked or typed in the recording')
     recorder = PlaybookRecorder(playbook, goal=goal, source='a recorded session')
-    converter = _Converter(recording, recorder, read_texts)
+    converter = _Converter(recording, recorder, search or ScreenSearch())
     await converter.convert()
     return Converted(recorder.finalize(), recorder.action_count, converter.notes)

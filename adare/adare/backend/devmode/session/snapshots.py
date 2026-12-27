@@ -20,6 +20,7 @@ from adare.core.result import Result
 from adare.database.exceptions import DatabaseError
 from adare.exceptions import LoggedErrorException
 from adare.hypervisor.exceptions import HypervisorException, SnapshotOperationException
+from adare.hypervisor.qemu.file_transfer.smb_strategy import reconnect_share
 from adare.types.stages import (
     CleanupShutdownStage,
     SoftwareInstallationStage,
@@ -92,6 +93,8 @@ class DevModeSnapshotsMixin:
                             log.info("Falling back to variable-only reset")
                         else:
                             log.info("External snapshot restored (no OS reboot)")
+
+                            await reconnect_share(self.experiment_ctx)
 
                             # Reconnect WebSocket
                             from adare.backend.experiment.run import (
@@ -426,6 +429,7 @@ class DevModeSnapshotsMixin:
                     # The VM is running after restore, but guest OS needs time to initialize
                     log.info("Waiting for VM to be ready after snapshot restore...")
                     await self._wait_for_vm_ready_after_restore(self.experiment_ctx)
+                    await reconnect_share(self.experiment_ctx)
 
                     # Verify websocket port is set (should be from session restore)
                     if not self.experiment_ctx.config.websocket_port:

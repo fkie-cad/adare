@@ -282,6 +282,10 @@ class DevModeSessionCore:
             Result[None] with success or error information
         """
         if self.playbook_controller:
+            # A checkpoint (created or restored) opens a new connection to the agent
+            client = self.experiment_ctx.client
+            if client is not None and self.playbook_controller.client is not client:
+                self.playbook_controller.update_websocket_client(client)
             return Result.ok(None)
 
         try:

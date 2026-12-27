@@ -94,6 +94,12 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
 - `adare dev record`: work in a QEMU VM yourself and get a playbook that finds its targets and waits by itself.
   It is replayed three times and rated; `--from` converts a recording again. It replaces recorder code that no
   command reached and that could not read the log of current QEMU versions.
+- `adare dev record` compares the files: created and deleted files become tests in the playbook, and a
+  replay that changed other files than you did counts as failed.
+- Recorded pictures (`dev record`, `dev agent`, `dev mcp`) are searched on the screen they were cut from. If the search
+  ends elsewhere, another crop is taken, and if none works `dev record` warns.
+- Generated checks (`verify`) are tried on the screen before the step and dropped if they pass there: two thirds of
+  them did with the default icon search. A new text is checked where no picture can tell the difference.
 - Targets can be a cell of a table or spreadsheet: `cell: {row: "report.pdf", column: "Size"}` or
   `cell: {row: 7, column: B}`. It is found after scrolling, moving and resizing, and the step fails if it is unclear.
   Recorder and agent use it by themselves.
@@ -133,6 +139,13 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   used by login and downloads, is now declared.
 
 ### Fixed
+- `dev record` and `dev agent` could not replay their playbook after restoring the VM ("WebSocket client is not
+  connected"): the replay used the connection from before the checkpoint.
+- A run of `dev record` or `dev agent` that was killed no longer disables the replays of the next one.
+- After a checkpoint restore a Linux guest's agent could hang for 3 minutes on the dead connection to the
+  shared folder, and ADARE gave up. ADARE now closes that connection and waits until the folder answers (up to 23 s).
+- The next steps printed by `dev start`, `dev agent` and `dev author` name the session with `-s`; without it the
+  printed `dev playbook` command failed.
 - Recorded clicks no longer hit a neighbor of a highlighted row: the text on the target is used as soon as another
   place is similar enough for the search, and a second click on a place is recorded as the first one left it.
 - Replays of `dev record`, `dev agent`, `dev mcp` and GUI installs stop at the first failed step, as runs do, instead of

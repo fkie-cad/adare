@@ -47,7 +47,8 @@ def assess(playbook: dict[str, Any], *, replays: tuple[int, int] | None = None) 
             if 'verify' not in body:
                 unchecked.append(number)
     waits = [number for number, kind, _ in steps if kind == 'idle']
-    end_seen = bool(steps) and steps[-1][1] == 'wait_until' and 'step done' in steps[-1][2].get('description', '')
+    last = steps[-1] if steps else (0, '', {})
+    end_seen = 'verify' in last[2] or (last[1] == 'wait_until' and 'step done' in last[2].get('description', ''))
 
     found = [
         Criterion('Each target is unique on its screen', 'partly', f'{_steps(unclear)} also by position')

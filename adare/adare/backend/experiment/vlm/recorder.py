@@ -23,8 +23,10 @@ import yaml
 from PIL import Image
 
 from .crop_check import ClickCrop, choose_crop, is_visible
+from .effect_choice import Check, ScreenSearch, choose_check
 from .exceptions import PlaybookRecordingError
-from .text_target import target_by_text
+from .target_choice import prove_picture
+from .text_target import read_reliably, target_by_text
 
 log = logging.getLogger(__name__)
 
@@ -34,9 +36,13 @@ _CLICK_WAIT_TIMEOUT = 30.0
 
 # How long a replay waits for a generated ``verify:`` / step-boundary image to appear.
 _VERIFY_TIMEOUT = 5.0
+# Reading a full screen takes seconds, and once may be too early
+_VERIFY_TEXT_TIMEOUT = 12.0
 _STEP_DONE_TIMEOUT = 30.0
 # Recorded kinds whose effect gets a generated ``verify:``
 _VERIFIABLE = ('click', 'drag', 'keyboard')
+# Sidecar kinds that name what the step is about
+_NAMED = ('click', 'drag', 'type')
 
 
 def _slugify(text: str, *, max_len: int = 32) -> str:
@@ -196,8 +202,14 @@ class PlaybookRecorder:
 
     def use_texts(self, png: bytes, texts: list[dict[str, Any]]) -> None:
         """Use the *texts* of the recorded screen *png* for the unclear targets of the last step."""
-        for target, crop, point in self._last_targets:
-            if not crop.unclear or not (change := target_by_text(png, point, texts, beside=crop.ambiguous)):
+        for target, crop, point in list(self._last_targets):
+            if not crop.unclear:
+                continue
+            change = target_by_text(png, point, texts, beside=crop.ambiguous)
+            if not change:
+                if crop.ambiguous and crop.by_position:
+                    # Only a detail sets it apart, maybe a passing one: a message that covers the name of an icon
+                    self._use_picture(target, crop.by_position, True)
                 continue
             image = target['image']
             gate = self._actions[-2]['wait_until']['condition'] if len(self._actions) > 1 else {}
@@ -209,6 +221,40 @@ class PlaybookRecorder:
             target.update(change)
             self._scroll_until_visible(crop)
             self._meta[-1].setdefault('by_text', {})[image] = change
+
+    async def settle_targets(self, png: bytes, search: ScreenSearch) -> bool:
+        """Make the targets of the last step ones that a replay finds, on the recorded screen *png* at least.
+
+        Returns whether it does, as far as *search* can tell.
+        """
+        if search.read_texts and self.unclear:
+            self.use_texts(png, await read_reliably(search.read_texts, png))
+        proven = True
+        for target, crop, point in list(self._last_targets):
+            if not search.places or 'image' not in target or crop.empty:
+                continue
+            by_position = 'strategy' in target
+            choice = await prove_picture(png, point, crop, by_position, search.places)
+            if choice is None:
+                proven = False
+                self._meta[-1].setdefault('not_found_again', []).append(target['image'])
+            elif choice != (crop, by_position):
+                self._use_picture(target, *choice)
+        return proven
+
+    def _use_picture(self, target: dict[str, Any], crop: ClickCrop, by_position: bool) -> None:
+        image = target['image']
+        (self.img_dir / image).write_bytes(crop.png)
+        target.clear()
+        target['image'] = image
+        if by_position:
+            target['strategy'] = {'ClosestToStrategy': dict(zip('xy', crop.center, strict=True))}
+        if any(crop.offset):
+            target['offset'] = dict(zip('xy', crop.offset, strict=True))
+        self._last_targets = [(t, crop if t is target else c, point) for t, c, point in self._last_targets]
+        for meta in (self._meta[-1], self._meta[-1].get('src', {}), self._meta[-1].get('dst', {})):
+            if meta.get('image') == image:
+                meta.update(crop_box=crop.box, lookalike=round(crop.lookalike, 3))
 
     def _scroll_until_visible(self, crop: ClickCrop) -> None:
         """If the scroll before this step brought its target into view, a replay scrolls until it is there."""
@@ -381,7 +427,19 @@ class PlaybookRecorder:
 
     # -- generated checks ---------------------------------------------------
 
-    def attach_effect(
+    def _about(self) -> list[str]:
+        """The names and texts of the last steps, the latest first."""
+        words = [meta.get('text') or meta.get('describe') for meta in reversed(self._meta) if meta['kind'] in _NAMED]
+        return [word for word in words if word][:2]
+
+    def _check_target(self, check: Check, filename: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The target for the playbook and what the sidecar says about it."""
+        if check.crop:
+            (self.img_dir / filename).write_bytes(check.crop.png)
+            return {'image': filename}, {'image': filename, 'box': check.crop.box}
+        return {'text': check.pattern, 'text_match': {'mode': 'regex'}}, {'text': check.pattern}
+
+    async def attach_effect(
         self,
         before_png: bytes,
         after_png: bytes,
@@ -389,17 +447,16 @@ class PlaybookRecorder:
         *,
         timeout: float = _VERIFY_TIMEOUT,
         hovered: tuple[int, int] | None = None,
+        search: ScreenSearch | None = None,
     ) -> bool:
         """Give the last recorded click/keyboard step a ``verify:`` from the screen it produced.
 
-        The changed region between ``before_png`` (the screen the step was recorded on) and
-        ``after_png`` is cropped and emitted as ``verify: {exists: {image: ...}}``, so replay
-        proves the step had the effect it had while recording. ``confirm_png`` (a frame a
-        moment later) rules out regions still changing. ``hovered`` is where the pointer has gone since:
-        a highlight there is no effect. Returns whether a verify was added.
+        A picture or a text that came up between ``before_png`` (the screen the step was recorded on) and
+        ``after_png`` becomes ``verify: {exists: ...}``, so replay proves the step had the effect it
+        had while recording. ``confirm_png`` (a frame a moment later) rules out regions still changing.
+        ``hovered`` is where the pointer has gone since: a highlight there is no effect. With ``search``
+        the check is known to fail before the step. Returns whether a verify was added.
         """
-        from .effect_verify import derive_effect_crop
-
         if not self._actions or next(iter(self._actions[-1])) not in _VERIFIABLE:
             return False
         kind = next(iter(self._actions[-1]))
@@ -407,46 +464,54 @@ class PlaybookRecorder:
         meta = self._meta[-1] if self._meta else {}
         if 'verify' in body:
             return False
-        crop, reason = derive_effect_crop(before_png, after_png, confirm_png, hovered)
-        if crop is None:
-            meta['verify_skipped'] = reason
-            log.debug('No generated verify for step %s: %s', meta.get('step'), reason)
+        check = await choose_check(
+            before_png, after_png, confirm_png, hovered=hovered, about=self._about(), search=search
+        )
+        if check.reason:
+            meta['verify_skipped'] = check.reason
+            log.debug('No generated verify for step %s: %s', meta.get('step'), check.reason)
             return False
-        filename = f'step_{meta.get("step", self._step):03d}_effect.png'
-        (self.img_dir / filename).write_bytes(crop.png)
-        body['verify'] = {'exists': {'image': filename}}
-        body['verify_timeout'] = timeout
-        meta.update(verify_image=filename, verify_box=crop.box, verify_generated=True)
+        target, found = self._check_target(check, f'step_{meta.get("step", self._step):03d}_effect.png')
+        body['verify'] = {'exists': target}
+        body['verify_timeout'] = timeout if check.crop else max(timeout, _VERIFY_TEXT_TIMEOUT)
+        meta.update({f'verify_{key}': value for key, value in found.items()}, verify_generated=True)
         return True
 
-    def record_step_done(
-        self, before_png: bytes, after_png: bytes, confirm_png: bytes | None = None, success: str = ''
+    @property
+    def last_is_verified(self) -> bool:
+        """Whether the last step has a check of its effect."""
+        return bool(self._actions) and 'verify' in next(iter(self._actions[-1].values()))
+
+    async def record_step_done(
+        self,
+        before_png: bytes,
+        after_png: bytes,
+        confirm_png: bytes | None = None,
+        success: str = '',
+        search: ScreenSearch | None = None,
     ) -> bool:
         """Mark a verified sub-goal boundary with a ``wait_until`` on the screen it reached.
 
         ``success`` is the planner's "done when ..." statement: it becomes the description,
-        and the condition is the region that changed over the sub-goal (an image crop), so a
+        and the condition is something that came up over the sub-goal (a picture or a text), so a
         replay waits until the same state is reached. Returns whether a gate was added.
         """
-        from .effect_verify import derive_effect_crop
-
-        crop, reason = derive_effect_crop(before_png, after_png, confirm_png)
+        check = await choose_check(before_png, after_png, confirm_png, about=self._about(), search=search)
         idx = self._next_index()
-        if crop is None:
-            self._meta.append({'step': idx, 'kind': 'step_done', 'success': success, 'verify_skipped': reason})
+        if check.reason:
+            self._meta.append({'step': idx, 'kind': 'step_done', 'success': success, 'verify_skipped': check.reason})
             return False
-        filename = f'step_{idx:03d}_done.png'
-        (self.img_dir / filename).write_bytes(crop.png)
+        target, found = self._check_target(check, f'step_{idx:03d}_done.png')
         self._actions.append(
             {
                 'wait_until': {
-                    'condition': {'exists': {'image': filename}},
+                    'condition': {'exists': target},
                     'timeout': _STEP_DONE_TIMEOUT,
                     'description': f'step done: {success}'[:200],
                 }
             }
         )
-        self._meta.append({'step': idx, 'kind': 'step_done', 'success': success, 'image': filename, 'box': crop.box})
+        self._meta.append({'step': idx, 'kind': 'step_done', 'success': success, **found})
         return True
 
     # -- variables & tests --------------------------------------------------

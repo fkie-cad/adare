@@ -25,7 +25,7 @@ class _Recorder:
     def rollback(self, mark):
         del self.steps[mark:]
 
-    def record_step_done(self, start, done, confirm, success):
+    async def record_step_done(self, start, done, confirm, success, search=None):
         self.gates.append(success)
 
 
@@ -42,6 +42,7 @@ class _Executor:
         self.finished = None
         self.shots_left = 1000
         self._stop_requested = False
+        self.search = None
 
     async def _capture(self):
         self.shots_left -= 1
