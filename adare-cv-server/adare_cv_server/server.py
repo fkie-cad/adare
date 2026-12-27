@@ -14,7 +14,16 @@ import click
 import cv2
 from fastmcp import FastMCP
 
-from .constants import DEFAULT_HOST, DEFAULT_MAX_RESULTS, DEFAULT_PORT, MCP_PATH, CVConstants, OCRProfiles
+from . import verified_search
+from .constants import (
+    DEFAULT_HOST,
+    DEFAULT_MAX_RESULTS,
+    DEFAULT_PORT,
+    MCP_PATH,
+    CVConstants,
+    OCRProfiles,
+    VerifiedSearchConstants,
+)
 from .exceptions import FeatureMatchingError, ImageDecodingError, OCRProcessingError
 from .feature_matching import CannyEdgeMatcher, MultiScaleTemplateMatcher, ORBMatcher, SIFTMatcher, TemplateMatcher
 from .image_processing import (
@@ -219,6 +228,9 @@ async def find_icon(
 
     All applicable methods run and results are aggregated using weighted confidences.
     Global NMS removes cross-method duplicates.
+
+    With ``ADARE_ICON_SEARCH=verified`` one search with a check at full resolution replaces
+    these stages (see verified_search.py), and the options of the stages have no effect.
     """
     params = (
         threshold,
@@ -231,12 +243,13 @@ async def find_icon(
         orb_max_matches,
         orb_distance_threshold,
     )
+    find = _find_icon_verified if _uses_verified_search() else _find_icon_sync
     images = [hashlib.sha256(image.encode()).hexdigest() for image in (icon_base64, screenshot_base64)]
     # The pipeline is seconds of CPU-bound OpenCV work; the cache runs it off the event loop
     # so concurrent requests (and the MCP transport itself) are not stalled.
     result = await _icon_cache.get_or_compute(
-        f"{images}:{params}",
-        lambda: _find_icon_sync(icon_base64, screenshot_base64, 0, 0, *params),
+        f"{find.__name__}:{images}:{params}",
+        lambda: find(icon_base64, screenshot_base64, 0, 0, *params),
         keep=lambda found: 'error' not in found,
     )
     return _with_offset(result, offset_x, offset_y)
@@ -248,7 +261,45 @@ _icon_cache = ResultCache('Icon', CVConstants.ICON_CACHE_SIZE)
 
 def _with_offset(result: dict[str, Any], offset_x: int, offset_y: int) -> dict[str, Any]:
     """A copy of *result* with its locations moved by the offset."""
-    return {**result, 'locations': [(x + offset_x, y + offset_y) for x, y in result.get('locations', [])]}
+    moved = {**result, 'locations': [(x + offset_x, y + offset_y) for x, y in result.get('locations', [])]}
+    if near_miss := result.get('near_miss'):
+        x, y = near_miss['location']
+        moved['near_miss'] = {**near_miss, 'location': (x + offset_x, y + offset_y)}
+    return moved
+
+
+def _uses_verified_search() -> bool:
+    """Whether ``ADARE_ICON_SEARCH`` selects the search of :mod:`verified_search` instead of the stages."""
+    selected = os.environ.get('ADARE_ICON_SEARCH') or 'stages'
+    if selected not in ('stages', 'verified'):
+        raise ValueError(f"ADARE_ICON_SEARCH must be 'stages' or 'verified', not '{selected}'")
+    return selected == 'verified'
+
+
+@shared_decodes()
+def _find_icon_verified(
+    icon_base64: str,
+    screenshot_base64: str,
+    offset_x: int,
+    offset_y: int,
+    threshold: float,
+    max_results: int,
+    *_stage_options: Any,
+) -> dict[str, Any]:
+    """:func:`find_icon` with the verified search (runs in a worker thread)."""
+    try:
+        found = verified_search.find_icon(
+            base64.b64decode(screenshot_base64),
+            ImageDecoder.preprocess_icon(base64.b64decode(icon_base64)),
+            max(threshold, VerifiedSearchConstants.THRESHOLD),
+        )
+    except (ImageDecodingError, cv2.error, ValueError) as e:  # ValueError: also invalid base64
+        log.error(f"Icon search failed: {e}")
+        return {"error": f"Icon search failed: {e}", "locations": [], "similarities": [], "method_used": "error"}
+    if max_results:
+        for key in ('locations', 'similarities', 'methods', 'contributing_methods', 'sizes'):
+            found[key] = found[key][:max_results]
+    return _with_offset(found, offset_x, offset_y)
 
 
 class Stage(NamedTuple):
@@ -564,6 +615,8 @@ def main(
 
     log.info(f"Starting Adare CV server on {host}:{port}")
     configure_engine(ocr_engine, ocr_lang)
+
+    log.info(f"Icon search: {'verified' if _uses_verified_search() else 'stages'}")
 
     if exit_with_parent:
         from .parent_watch import exit_when_parent_dies

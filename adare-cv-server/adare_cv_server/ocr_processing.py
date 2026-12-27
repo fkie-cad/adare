@@ -529,12 +529,15 @@ class TextDetector:
             box, (text_rec, confidence) = detection
             center_x, center_y = OCRProcessor.calculate_text_center(box, offset_x, offset_y)
 
+            width, height = TextDetector._calculate_box_dimensions(box)
             all_text.append(
                 {
                     "text": text_rec,
                     "confidence": float(confidence),
                     "x": center_x,
                     "y": center_y,
+                    "width": width,
+                    "height": height,
                 }
             )
 

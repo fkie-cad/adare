@@ -12,7 +12,7 @@ from adare_cv_server.exceptions import FeatureMatchingError
 from adare_cv_server.image_processing import (
     DetectionMatch,
     FeatureMatchingResult,
-    _calculate_iou,
+    _overlaps,
     non_maximum_suppression,
 )
 
@@ -216,7 +216,7 @@ def test_aggregation_gives_the_box_of_the_match_that_was_kept_among_equals():
 )
 def test_iou(center, size, expected):
     box = np.array((50, 50)), np.array((20, 20))
-    assert _calculate_iou(*box, np.array(center), np.array(size)) == pytest.approx(expected)
+    assert _overlaps(*box, np.array([center]), np.array([size])) == pytest.approx([expected])
 
 
 def test_suppression_keeps_input_order_and_the_last_of_equals():

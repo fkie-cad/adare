@@ -324,6 +324,18 @@ class ImageDecoder:
             raise ImageDecodingError(f"Image decoding failed: {e}") from e
 
     @staticmethod
+    def decode_icon(icon_bytes: bytes) -> tuple[np.ndarray, np.ndarray | None]:
+        """An icon as BGR and alpha channel (None if it has none), 8 bits each."""
+        img = _imdecode(ImageDecoder._preprocess_image_bytes(icon_bytes), cv2.IMREAD_UNCHANGED)
+        if img is None:
+            raise ImageDecodingError("Failed to decode icon image")
+        if img.dtype == np.uint16:
+            img = (img // 257).astype(np.uint8)
+        if img.ndim == 2:
+            return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR), None
+        return img[:, :, :3], img[:, :, 3] if img.shape[2] == 4 else None
+
+    @staticmethod
     def _opaque_pixels(alpha: np.ndarray) -> np.ndarray:
         """Binary mask (255/0) of the pixels to compare with the screen.
 
@@ -432,9 +444,9 @@ def non_maximum_suppression(
 
     Algorithm:
         1. Sort matches by similarity (highest first)
-        2. For each match, check IoU against all higher-confidence matches
-        3. If IoU > threshold with a better match, suppress current match
-        4. Return only non-suppressed matches
+        2. Keep the best match and suppress all with IoU > threshold to it
+        3. Repeat with the best of the remaining matches
+        4. Return the kept matches in the order of the input
 
     Examples:
         >>> locations = [(100, 100), (105, 102), (500, 500)]
@@ -462,80 +474,34 @@ def non_maximum_suppression(
     # Sort by similarity (descending order)
     sorted_indices = np.argsort(similarities_arr)[::-1]
 
-    # Track which matches to keep
-    keep_mask = np.ones(len(locations), dtype=bool)
+    # Keep the best match, drop what overlaps it, go on with the best of the rest
+    kept_indices = []
+    remaining = sorted_indices
+    while remaining.size:
+        best, others = remaining[0], remaining[1:]
+        kept_indices.append(int(best))
+        overlaps = _overlaps(locations_arr[best], sizes_arr[best], locations_arr[others], sizes_arr[others])
+        remaining = others[overlaps <= overlap_threshold]
 
-    for i, idx in enumerate(sorted_indices):
-        if not keep_mask[idx]:
-            continue  # Already suppressed
-
-        # Check against all higher-confidence matches (already processed)
-        for prev_idx in sorted_indices[:i]:
-            if not keep_mask[prev_idx]:
-                continue
-
-            # Calculate IoU between idx and prev_idx
-            iou = _calculate_iou(locations_arr[idx], sizes_arr[idx], locations_arr[prev_idx], sizes_arr[prev_idx])
-
-            # Suppress if IoU exceeds threshold
-            if iou > overlap_threshold:
-                keep_mask[idx] = False
-                log.info(
-                    f"NMS suppressed match at {locations[idx]} "
-                    f"(similarity {similarities[idx]:.3f}) - overlaps with "
-                    f"{locations[prev_idx]} (similarity {similarities[prev_idx]:.3f}), IoU: {iou:.3f}"
-                )
-                break
-
-    # Return only non-suppressed matches
-    kept_indices = np.where(keep_mask)[0].tolist()
+    kept_indices.sort()
     log.info(f"NMS kept {len(kept_indices)} of {len(locations)} matches (overlap_threshold: {overlap_threshold})")
     return kept_indices
 
 
-def _calculate_iou(center1: np.ndarray, size1: np.ndarray, center2: np.ndarray, size2: np.ndarray) -> float:
-    """Calculate Intersection over Union (IoU) for two bounding boxes.
+def _overlaps(center: np.ndarray, size: np.ndarray, centers: np.ndarray, sizes: np.ndarray) -> np.ndarray:
+    """Intersection over union (0-1) of one box with each of the others.
 
     Args:
-        center1: (x, y) center of first box
-        size1: (width, height) of first box
-        center2: (x, y) center of second box
-        size2: (width, height) of second box
-
-    Returns:
-        IoU ratio (0.0 to 1.0)
+        center: (x, y) center of the box
+        size: (width, height) of the box
+        centers: (x, y) centers of the other boxes, one per row
+        sizes: (width, height) of the other boxes, one per row
     """
-    # Convert centers to top-left coordinates
-    x1_tl = center1[0] - size1[0] // 2
-    y1_tl = center1[1] - size1[1] // 2
-    x1_br = x1_tl + size1[0]
-    y1_br = y1_tl + size1[1]
-
-    x2_tl = center2[0] - size2[0] // 2
-    y2_tl = center2[1] - size2[1] // 2
-    x2_br = x2_tl + size2[0]
-    y2_br = y2_tl + size2[1]
-
-    # Calculate intersection
-    x_left = max(x1_tl, x2_tl)
-    y_top = max(y1_tl, y2_tl)
-    x_right = min(x1_br, x2_br)
-    y_bottom = min(y1_br, y2_br)
-
-    if x_right < x_left or y_bottom < y_top:
-        return 0.0  # No overlap
-
-    intersection_area = (x_right - x_left) * (y_bottom - y_top)
-
-    # Calculate union
-    box1_area = size1[0] * size1[1]
-    box2_area = size2[0] * size2[1]
-    union_area = box1_area + box2_area - intersection_area
-
-    if union_area == 0:
-        return 0.0
-
-    return intersection_area / union_area
+    corner, corners = center - size // 2, centers - sizes // 2
+    shared = np.minimum(corner + size, corners + sizes) - np.maximum(corner, corners)
+    intersection = np.where((shared >= 0).all(axis=1), shared[:, 0] * shared[:, 1], 0)
+    union = size[0] * size[1] + sizes[:, 0] * sizes[:, 1] - intersection
+    return np.divide(intersection, union, out=np.zeros(len(centers)), where=union != 0)
 
 
 class HomographyCalculator:

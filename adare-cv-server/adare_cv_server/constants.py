@@ -107,6 +107,43 @@ class CVConstants:
     SIFT_NORMALIZATION_THRESHOLD = 20.0  # 20+ matches = 1.0 confidence
 
 
+class VerifiedSearchConstants:
+    """Icon search with a check at full resolution (verified_search.py)."""
+
+    THRESHOLD = 0.9  # From this correlation at full resolution an icon counts as found
+    EXACT = 0.97  # At the original size: other sizes are not tried
+    PERFECT = 0.995  # At another size: neighboring sizes also reach EXACT, but with a wrong box
+    SUGGEST = 0.45  # Correlation from which a place gets a closer look
+
+    # A crop of a screenshot is shown larger or smaller only by another display scaling. The file
+    # of an icon often has 256 pixels and is shown with 48 or 24.
+    CROP_SCALES = (0.4, 3.0)
+    FILE_SCALES = (0.05, 4.0)
+    SCALE_STEP = 1.06  # Factor between neighboring sizes
+    FINE_TUNING = (0.94, 0.96, 0.98, 1.0, 1.02, 1.04, 1.06)  # Closes the gap between two of them
+    WORTH_TUNING = 0.5  # Score from which single pixels are tried too
+    LEVELS = (1, 2, 4)  # Reductions of the screenshot for the suggestions
+    CHECK_MARGIN = 5  # Pixels by which a suggestion may be off
+    MIN_REDUCED_SIDE = 14  # Shortest side of an icon on a reduced screenshot; below it, thin lines get lost
+    MIN_SIDE = 16  # Smaller sizes are only tried if it is the original one: they match text and noise
+
+    # Measured on recorded runs: the same icon differs by up to 17, "New Case" and "Open Case" by 28
+    DETAIL_DIFFERENCE = 22  # Brightness levels by which a detail may differ
+    LOOKALIKE_SCORE = 0.89  # Highest score of an icon with a different detail
+    BORDER = 0.12  # Part of the shorter side of a crop that may have changed
+    SAME_INSIDE = 0.98  # ... if the rest matches at least this well
+    WORTH_JUDGING = 0.7  # Lower scores are no match in any case
+    NEAR_MISS = 0.7  # From this score the most similar place is reported if nothing was found
+
+    SUGGESTED_PER_SIZE = 3
+    MAX_SUGGESTED = 24
+    MAX_HITS = 100
+
+    ONE_COLOR_STD_DEV = 10  # Up to this deviation per channel an icon with transparency has one color
+    MIN_PIXELS = 25  # Pixels to compare
+    MIN_STD_DEV = 2.0  # Contrast a place must have
+
+
 # Debug Visualization
 class DebugConstants:
     """Debug visualization constants."""
