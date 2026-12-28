@@ -144,6 +144,17 @@ jobs:
       - name: Run CV server tests
         run: make test-cv
 
+  # The optional Rust module that reads Windows disks (runners bring Rust).
+  ntfs:
+    name: Windows disk reader
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run its tests
+        run: make test-ntfs
+
   # Built on every PR (warnings are errors), so a broken page fails here instead
   # of in the deploy from main (docs.yml).
   docs:

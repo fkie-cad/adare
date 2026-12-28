@@ -1,5 +1,5 @@
 .DEFAULT_GOAL = help
-.PHONY: help install install-qemu update sync adare-clean docs docs-sphinx testfunction-tables install-skills test test-cov test-testfunctions test-testfunctions-guest test-adarelib-guest test-cv bench test-agent test-install guest-venv lock-guest lint lint-fix lint-baseline lint-baseline-deps typecheck hooks ci-hygiene release-check build smoke-live
+.PHONY: help install install-qemu update sync adare-clean docs docs-sphinx testfunction-tables install-skills test test-cov test-testfunctions test-testfunctions-guest test-adarelib-guest test-cv test-ntfs bench test-agent test-install guest-venv lock-guest lint lint-fix lint-baseline lint-baseline-deps typecheck hooks ci-hygiene release-check build smoke-live
 
 # uv owns the environments and the lock; make only names the tasks. CI calls these
 # same targets (with UV_LOCKED=1, i.e. --locked), so each command is written once,
@@ -28,6 +28,7 @@ help:
 	@echo "  test-testfunctions-guest  Run the testfunction tests on the guests' Python 3.10."
 	@echo "  test-adarelib-guest  Run the adarelib tests on the guests' Python 3.10."
 	@echo "  test-cv         Run the CV server suite."
+	@echo "  test-ntfs       Run the tests of the Windows disk reader (needs Rust)."
 	@echo "  bench           Measure where ADARE clicks and how long it takes, on drawn screens (BENCH_ARGS=...)."
 	@echo "  test-agent      Run the guest agent suite on the guests' Python 3.10."
 	@echo "  test-install    Run 'make install' then 'make update', and check the installed CLI."
@@ -133,6 +134,10 @@ test-testfunctions:
 test-cv:
 	$(SYNC) --package adare-cv-server --group test
 	$(RUN) pytest adare-cv-server/tests -q $(PYTEST_ARGS)
+
+# The optional reader for Windows guests in the host-side backend; not part of the uv workspace.
+test-ntfs:
+	cargo test --quiet --locked --manifest-path adare-ntfs/Cargo.toml
 
 # Where ADARE clicks, on drawn screens: image search and record -> replay. Not in CI, as times depend on
 # the machine. Example: make bench BENCH_ARGS="--out now.json --baseline before.json"

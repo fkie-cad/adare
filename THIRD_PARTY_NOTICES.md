@@ -28,3 +28,11 @@ RBCmd, the Recycle Bin artifact parser by Eric Zimmerman
 Copyright (c) Eric R. Zimmerman. The binaries are included unmodified so the
 example experiments run offline; `adare experiment create` downloads the same
 tool from <https://download.ericzimmermanstools.com/RBCmd.zip>.
+
+## qemufile (Windows disk and registry readers)
+
+- `adare-ntfs/src/ntfs/`
+- `adare/adare/backend/hostside/registry_hive.py`
+
+The NTFS parsers and the registry hive reader are adapted from the qemufile
+project, which is dual-licensed MIT OR Apache-2.0; they are used here under the MIT License.

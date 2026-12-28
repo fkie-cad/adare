@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "adare-ntfs"
+version = "0.1.0"
+description = "Read-only NTFS access to the disk image of a stopped VM, for ADARE's host-side backend"
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[tool.maturin]
+features = ["python"]
+module-name = "adare_ntfs"

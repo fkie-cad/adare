@@ -6,6 +6,7 @@ Framework for detecting forensic artifact changes across OS/software versions us
 - **adare/** – Host client: manages projects, VMs, experiments
 - **adarevm/** – Guest agent: runs inside VM, executes playbooks via WebSocket
 - **adare-cv-server/** – External GUI automation server (screenshot analysis with staged detection)
+- **adare-ntfs/** – Optional Rust module that reads the disk of a stopped Windows guest (host-side backend; `make test-ntfs`)
 - **adarelib/** – Shared utilities & test functions
 - **docsrc/** – Documentation
 
