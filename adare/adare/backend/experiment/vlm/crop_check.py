@@ -24,6 +24,8 @@ _MAX_COMPARED = 200
 _MIN_CONTRAST = 2.0
 #: Shifts of the crop by up to this many pixels are the same place
 _SAME_PLACE = 12
+#: How far from the recorded place (pixels) a replay takes a look-alike: what `is_same_place` allows, less than a row
+NEARBY = 18
 #: (width, height) of the crops to try. Small ones first: they hold less that changes, like a clock next
 #: to a tray icon. Wider before higher: what tells rows of a list apart is beside the click.
 _SIZES = ((64, 64), (128, 64), (220, 64), (330, 64), (220, 128), (330, 200), (480, 320))

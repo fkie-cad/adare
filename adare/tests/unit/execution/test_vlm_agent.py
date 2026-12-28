@@ -154,6 +154,7 @@ def test_recorder_emits_valid_playbook(tmp_path):
     assert kinds == [
         'WaitUntilAction',
         'ClickAction',
+        'IdleAction',  # nothing shows that the click is done
         'KeyboardAction',
         'KeyboardAction',
         'WaitUntilAction',
@@ -169,16 +170,16 @@ def test_recorder_emits_valid_playbook(tmp_path):
     assert click.target.image == imgs[0].name
     assert click.description == 'the Install button'
 
-    typed = pb.actions[2]
+    typed = pb.actions[3]
     assert isinstance(typed, KeyboardAction) and typed.text == 'adare'
-    pressed = pb.actions[3]
+    pressed = pb.actions[4]
     assert isinstance(pressed, KeyboardAction) and pressed.key == 'enter'
 
-    wait = pb.actions[4]
+    wait = pb.actions[5]
     assert isinstance(wait, WaitUntilAction)
     assert wait.condition.exists.text == 'the partitioning screen'
 
-    assert isinstance(pb.actions[5], IdleAction)
+    assert isinstance(pb.actions[6], IdleAction)
 
 
 def test_recorder_key_combination(tmp_path):
@@ -285,6 +286,7 @@ async def test_agent_happy_path_records_playbook(tmp_path):
     assert [type(a).__name__ for a in pb.actions] == [
         'WaitUntilAction',
         'ClickAction',
+        'IdleAction',  # nothing shows that the click is done
         'KeyboardAction',
         'KeyboardAction',
         'WaitUntilAction',

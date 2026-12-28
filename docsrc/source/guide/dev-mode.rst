@@ -362,7 +362,9 @@ What you did freely is turned into steps that do not depend on your timing or on
   scrolls as far as it takes, also if the list is longer or shorter in the replay.
 - **Empty places** (an empty document) are clicked at a distance from the nearest place that has something to see.
 - **Pauses become checks.** ADARE looks for what appeared in the pause and gives a replay three times
-  as long. Time to think is dropped.
+  as long. Time to think is dropped. Only after a step that nothing can check does a replay pause, for 2.5 seconds.
+- **Places that look alike** are told apart by their position. A replay waits until the place is visible and never
+  takes the one beside it, for example when a pop-up covers it.
 - **Each check can fail.** A picture is only used as a check if a search does not find it on the screen
   before the step, and if it shows no time or size. If no picture passes, a new text is checked, such as
   ``"log_114.txt" selected``. A step for which neither exists is listed as not checked.

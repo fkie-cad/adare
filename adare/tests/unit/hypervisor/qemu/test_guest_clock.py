@@ -99,6 +99,27 @@ def test_rtc_reinjection_unavailable_still_counts_as_set():
     assert len(domain.times) == 1
 
 
+@pytest.mark.parametrize('exit_code', [0, 1])
+def test_an_agent_that_cannot_set_the_clock_runs_date(monkeypatch, exit_code):
+    """Ubuntu 24.04 has no hwclock, so its agent refuses every time: no use in asking again."""
+    sent, answers = [], [{'exited': False}, {'exited': True, 'exitcode': exit_code}]
+
+    def reply(domain, execute, arguments=None):
+        sent.append((execute, arguments))
+        return {'pid': 7} if execute == 'guest-exec' else answers[min(len(sent), 3) - 2]
+
+    monkeypatch.setattr(guest_clock, '_agent_reply', reply)
+    monkeypatch.setattr(guest_clock, '_RESYNC_ATTEMPTS', 1)
+    error = "unable to execute QEMU agent command 'guest-set-time': this feature or command is not currently supported"
+    domain = FakeDomain(failures=100, error=error)
+    assert guest_clock.resync_guest_clock(FakeRestoredVM(domain)) is (exit_code == 0)
+    assert len(domain.times) == 1
+    execute, arguments = sent[0]
+    assert (execute, arguments['path'], arguments['arg'][:2]) == ('guest-exec', '/bin/date', ['-u', '-s'])
+    assert float(arguments['arg'][2][1:]) == pytest.approx(guest_clock.time.time(), abs=5)
+    assert sent[1:] == [('guest-exec-status', {'pid': 7})] * 2
+
+
 def test_resync_gives_up_without_raising():
     assert not guest_clock.resync_guest_clock(FakeRestoredVM(FakeDomain(failures=100)))
     assert not guest_clock.resync_guest_clock(FakeRestoredVM(None))

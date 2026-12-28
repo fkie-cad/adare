@@ -44,7 +44,7 @@ _GATE_WAIT = 30.0
 #: A screen is settled if it did not change for this long (seconds)
 _SETTLED = 0.4
 #: A shorter pause in front of a changing screen needs no fixed wait
-_MIN_PAUSE = 2.0
+_MIN_PAUSE = 2.5
 
 
 @dataclass

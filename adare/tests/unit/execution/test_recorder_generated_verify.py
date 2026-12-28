@@ -98,6 +98,30 @@ def test_recorder_adds_verify_to_the_click(tmp_path):
     assert parse_playbook(path).actions[1].verify.exists.image == click['verify']['exists']['image']
 
 
+def test_only_a_step_without_a_check_is_given_time(tmp_path):
+    rec = PlaybookRecorder(tmp_path / 'p.yml')
+    screens = png(), png(DIALOG), png(DIALOG)
+    rec.record_click(png(), 620, 360, 'open')
+    asyncio.run(rec.attach_effect(*screens))
+    rec.record_key('f2')  # the dialog is there
+    rec.record_type('name')  # nothing shows that f2 has done its work
+    rec.record_key('enter')  # keys arrive in order
+    asyncio.run(rec.attach_effect(*screens))
+    rec.record_click(png(DIALOG), 520, 312, 'dialog')
+    rec.record_click(png(DIALOG), 520, 312, 'dialog')
+    rec.add_test('one', 'standard.file_exists', parameter={'dst': '/a'})
+    rec.add_test('two', 'standard.file_exists', parameter={'dst': '/b'})
+    playbook = parse_playbook(rec.finalize())
+    kinds = [type(action).__name__.removesuffix('Action') for action in playbook.actions]
+    assert kinds == [
+        *('WaitUntil', 'Click', 'Keyboard', 'Idle', 'Keyboard', 'Keyboard', 'WaitUntil', 'Click', 'WaitUntil'),
+        *('Click', 'Idle', 'ActionTest', 'ActionTest'),
+    ]
+    gates = [action for action in playbook.actions if type(action).__name__ == 'WaitUntilAction']
+    assert [gate.initial_delay for gate in gates] == [2.5, 0.0, 2.5]  # the first step, after a check, after none
+    assert playbook.settings.idle == 0.5 and len(rec._meta) == len(kinds)
+
+
 def test_recorder_step_done_gate(tmp_path):
     rec = PlaybookRecorder(tmp_path / 'p.yml')
     rec.record_key('super', 'menu')

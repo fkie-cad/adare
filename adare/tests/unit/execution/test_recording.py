@@ -131,10 +131,11 @@ def _kinds(actions):
 
 def test_the_steps_of_the_session(session):
     assert _kinds(session.actions) == [
-        *('WaitUntil', 'Drag', 'WaitUntil', 'Click', 'WaitUntil', 'Click', 'Keyboard', 'WaitUntil', 'Click'),
-    ]
-    assert session.actions[6].text == 'Case 7'
-    assert session.done.notes == [] and session.done.steps == 9
+        *('WaitUntil', 'Drag', 'WaitUntil', 'Click', 'WaitUntil', 'Click', 'Idle', 'Keyboard', 'WaitUntil',
+          'Click'),
+    ]  # fmt: skip
+    assert session.actions[7].text == 'Case 7'
+    assert session.done.notes == [] and session.done.steps == 10
     assert '# Goal: open a case' in session.done.playbook.read_text()
 
 
@@ -370,5 +371,5 @@ def test_the_command_converts_a_recording(tmp_path, session):
     out = tmp_path / 'again.yml'
     result = CliRunner().invoke(cli, ['dev', 'record', '--from', str(session.folder / 'recording'), '-o', str(out)])
     assert result.exit_code == 0, result.output
-    assert '✓ Steps wait for the screen' in result.output and len(parse_playbook(out).actions) == 9
+    assert '✓ Steps wait for the screen' in result.output and len(parse_playbook(out).actions) == 10
     assert json.loads(out.with_suffix('.meta.json').read_text())['steps']

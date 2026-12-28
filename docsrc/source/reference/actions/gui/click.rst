@@ -357,6 +357,9 @@ The ``max_distance`` parameter (in pixels):
                y: 300
          description: "Click button closest to coordinates (500, 300)"
 
+Add ``max_distance`` if several places look alike. Without it, the click goes to a neighbor when the button at
+the position is covered or gone.
+
 **Other Selection Strategies**
 
 - ``SweepStrategy``: Select nth occurrence in reading order (top-to-bottom, left-to-right)

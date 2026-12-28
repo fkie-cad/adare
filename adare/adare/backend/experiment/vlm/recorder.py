@@ -22,7 +22,7 @@ from typing import Any
 import yaml
 from PIL import Image
 
-from .crop_check import ClickCrop, choose_crop, is_visible
+from .crop_check import NEARBY, ClickCrop, choose_crop, is_visible
 from .effect_choice import Check, ScreenSearch, choose_check
 from .exceptions import PlaybookRecordingError
 from .target_choice import prove_picture
@@ -39,10 +39,25 @@ _VERIFY_TIMEOUT = 5.0
 # Reading a full screen takes seconds, and once may be too early
 _VERIFY_TEXT_TIMEOUT = 12.0
 _STEP_DONE_TIMEOUT = 30.0
+# Seconds: after every step; more where nothing shows that the step is done; between two looks for a target
+_IDLE, _PAUSE, _LOOK_EVERY = 0.5, 2.5, 0.5
 # Recorded kinds whose effect gets a generated ``verify:``
 _VERIFIABLE = ('click', 'drag', 'keyboard')
 # Sidecar kinds that name what the step is about
 _NAMED = ('click', 'drag', 'type')
+
+
+def _near(crop: ClickCrop) -> dict[str, Any]:
+    """Of the places that look like *crop*, the one where it was recorded, and no other if that one is covered."""
+    x, y = crop.center
+    limit = {} if crop.empty else {'max_distance': NEARBY}  # a search finds an empty picture anywhere
+    return {'ClosestToStrategy': {'x': x, 'y': y, **limit}}
+
+
+def _is_open(action: dict[str, Any]) -> bool:
+    """Whether a replay cannot tell if this action has done its work."""
+    kind, body = next(iter(action.items()))
+    return kind not in ('wait_until', 'idle', 'test') and not {'verify', 'until'} & body.keys()
 
 
 def _slugify(text: str, *, max_len: int = 32) -> str:
@@ -90,7 +105,7 @@ class PlaybookRecorder:
         self.img_dir.mkdir(parents=True, exist_ok=True)
         self.meta_path = self.playbook_path.with_suffix('.meta.json')
 
-        self._settings = settings or {'idle': 2.5, 'timeout': 1800}
+        self._settings = settings or {'idle': _IDLE, 'timeout': 1800}
         self._goal = goal
         self._source = source
         self._actions: list[dict[str, Any]] = []
@@ -191,7 +206,7 @@ class PlaybookRecorder:
             target['offset'] = {'x': crop.offset[0], 'y': crop.offset[1]}
         if not crop.unique:
             # Several places look like this: take the one where it was recorded
-            target['strategy'] = {'ClosestToStrategy': dict(zip('xy', crop.center, strict=True))}
+            target['strategy'] = _near(crop)
         self._last_targets.append((target, crop, point))
         return target
 
@@ -248,7 +263,7 @@ class PlaybookRecorder:
         target.clear()
         target['image'] = image
         if by_position:
-            target['strategy'] = {'ClosestToStrategy': dict(zip('xy', crop.center, strict=True))}
+            target['strategy'] = _near(crop)
         if any(crop.offset):
             target['offset'] = dict(zip('xy', crop.offset, strict=True))
         self._last_targets = [(t, crop if t is target else c, point) for t, c, point in self._last_targets]
@@ -368,11 +383,13 @@ class PlaybookRecorder:
         self._scroll_until_visible(self._last_targets[0][1])
 
     def record_type(self, text: str, describe: str = '') -> None:
+        self._pause_before_key()
         idx = self._next_index()
         self._actions.append({'keyboard': {'text': text, 'description': describe}})
         self._meta.append({'step': idx, 'kind': 'type', 'text': text, 'describe': describe})
 
     def record_key(self, combo: str, describe: str = '') -> None:
+        self._pause_before_key()
         idx = self._next_index()
         combo = combo.strip()
         if '+' in combo:
@@ -507,6 +524,8 @@ class PlaybookRecorder:
                 'wait_until': {
                     'condition': {'exists': target},
                     'timeout': _STEP_DONE_TIMEOUT,
+                    'initial_delay': 0.0,
+                    'check_interval': _LOOK_EVERY,
                     'description': f'step done: {success}'[:200],
                 }
             }
@@ -549,7 +568,35 @@ class PlaybookRecorder:
             test_def['timeout'] = timeout
         self._tests.append(test_def)
         if run_here:
+            if self._actions and not {'test', 'idle'} & self._actions[-1].keys():
+                self.record_idle(_PAUSE, 'a program may still be writing')
             self.record_test(name, description)
+
+    # -- waits --------------------------------------------------------------
+
+    def _pause_before_key(self) -> None:
+        """Keys go to whatever has the focus: wait if nothing tells that the step before is done.
+
+        Not after typed text, whose keys arrive in order.
+        """
+        if self._actions and _is_open(self._actions[-1]) and 'text' not in self._actions[-1].get('keyboard', {}):
+            self.record_idle(_PAUSE, 'nothing shows that the step before is done')
+
+    def _with_waits(self) -> list[dict[str, Any]]:
+        """The actions, with how long the wait for each target takes at least."""
+        actions = copy.deepcopy(self._actions)
+        for i, meta in enumerate(self._meta[:-1]):
+            if not str(meta.get('kind')).startswith('wait_before_'):
+                continue
+            gate, step = actions[i]['wait_until'], next(iter(actions[i + 1].values()))
+            target = step.get('target') or step.get('src') or {}
+            near = target.get('strategy')
+            if near and 'ClosestToStrategy' in near:
+                gate['condition']['exists']['strategy'] = copy.deepcopy(near)
+            # A look-alike may be at the place already before the step in front has moved it there
+            calm = not near and i > 0 and not _is_open(actions[i - 1])
+            gate.update(initial_delay=0.0 if calm else _PAUSE, check_interval=_LOOK_EVERY)
+        return actions
 
     # -- output -------------------------------------------------------------
 
@@ -562,7 +609,7 @@ class PlaybookRecorder:
         doc: dict[str, Any] = {'settings': self._settings}
         if self._variables:
             doc['variables'] = self._variables
-        doc['actions'] = self._actions
+        doc['actions'] = self._with_waits()
         if self._tests:
             doc['tests'] = self._tests
         header = f'# Generated by ADARE from {self._source}.\n'

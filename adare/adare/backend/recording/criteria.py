@@ -8,6 +8,8 @@ from typing import Any
 
 _MARKS = {'yes': '✓', 'partly': '~', 'no': '✗'}
 _CHECKED_KINDS = ('click', 'drag', 'keyboard')
+#: The recorder pauses this long (seconds) after a step without a check, which is listed as such already
+_USUAL_PAUSE = 2.5
 
 
 @dataclass(frozen=True)
@@ -46,7 +48,7 @@ def assess(playbook: dict[str, Any], *, replays: tuple[int, int] | None = None) 
             checkable += 1
             if 'verify' not in body:
                 unchecked.append(number)
-    waits = [number for number, kind, _ in steps if kind == 'idle']
+    waits = [number for number, kind, body in steps if kind == 'idle' and body.get('duration', 0) > _USUAL_PAUSE]
     last = steps[-1] if steps else (0, '', {})
     end_seen = 'verify' in last[2] or (last[1] == 'wait_until' and 'step done' in last[2].get('description', ''))
 

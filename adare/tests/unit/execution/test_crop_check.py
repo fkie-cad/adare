@@ -78,6 +78,8 @@ def test_of_equal_places_the_recorded_one_is_clicked(tmp_path, ui):
     target, meta = _recorded(tmp_path, ui.png(), point)
     assert isinstance(target.strategy, ClosestToStrategy)
     assert (target.strategy.x, target.strategy.y) == _center(meta['crop_box'])
+    gate = parse_playbook(tmp_path / 'p.play.yaml').actions[0]
+    assert gate.condition.exists.strategy == target.strategy  # waits for this one, not for any of them
     # The next row must not overlap so much that a search reports only one of them
     left, top, right, bottom = meta['crop_box']
     assert (bottom - top) // 2 < 44

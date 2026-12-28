@@ -272,6 +272,16 @@ class MCPTargetResolver:
             x, y = match.coordinates
             return ((x - strategy.x) ** 2 + (y - strategy.y) ** 2) ** 0.5
 
+        if strategy.max_distance:
+            nearest = min(matches, key=distance)
+            matches = [m for m in matches if distance(m) <= strategy.max_distance]
+            if not matches:
+                log.warning(
+                    f"ClosestToStrategy: No match within {strategy.max_distance}px of ({strategy.x}, {strategy.y}), "
+                    f"the nearest is at {nearest.coordinates}"
+                )
+                return None
+
         min_dist = min(distance(m) for m in matches)
         closest_matches = [m for m in matches if distance(m) == min_dist]
         if len(closest_matches) > 1:

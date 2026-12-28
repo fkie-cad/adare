@@ -125,6 +125,8 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   (2.1 s to 0.3 s), same results from the parallel search. `ADARE_CV_THREADS` sets the threads per scale search,
   `ADARE_CV_MAX_THREADS` caps the busy threads per server, `ADARE_CV_PARALLEL_STAGES=0` runs the
   stages one after another. A repeated search on an unchanged frame is answered from a cache.
+- Playbooks from `dev record`, `dev agent` and `dev mcp` replay about twice as fast: they pause 2.5 s only after a step
+  that has no check of its effect, and look for the next target at once instead of after 5 s.
 - Runs end about 5 s sooner: fixed waits are replaced by waiting for the queued events.
 - Windows commands in the user session return when they finish instead of after a fixed 30 s.
 - The live console renders only the visible rows, so long runs use far less CPU. Status and stage
@@ -141,6 +143,10 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
 ### Fixed
 - `dev record` and `dev agent` could not replay their playbook after restoring the VM ("WebSocket client is not
   connected"): the replay used the connection from before the checkpoint.
+- `ClosestToStrategy` with a position ignored `max_distance` and clicked the nearest look-alike, however far away.
+  Recorded playbooks set it now: if a pop-up covers the target, a replay waits for it and does not click its neighbor.
+- After a snapshot restore the clock of guests without `hwclock` (Ubuntu 24.04) stayed at the time of the snapshot, and
+  each restore lost 9 s trying. ADARE now sets it with `date`.
 - A run of `dev record` or `dev agent` that was killed no longer disables the replays of the next one.
 - After a checkpoint restore a Linux guest's agent could hang for 3 minutes on the dead connection to the
   shared folder, and ADARE gave up. ADARE now closes that connection and waits until the folder answers (up to 23 s).

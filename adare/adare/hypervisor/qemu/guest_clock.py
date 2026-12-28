@@ -23,6 +23,9 @@ log = logging.getLogger(__name__)
 # to reconnect to it.
 _RESYNC_ATTEMPTS = 10
 _RESYNC_RETRY_S = 1.0
+# The guest agent sets the clock only if /sbin/hwclock is there, which Ubuntu 24.04 no longer installs.
+_NOT_SUPPORTED = 'not currently supported'
+_DATE_LOOKS, _DATE_LOOK_S = 20, 0.1
 
 
 class GuestClockError(Exception):
@@ -70,7 +73,9 @@ def resync_guest_clock(vm: Any) -> bool:
             except libvirt.libvirtError as e:
                 # libvirt sets the time first, then resets RTC reinjection, which only x86
                 # machines have; on others (aarch64 virt) the time is set and this step fails.
-                if 'rtc-reset-reinjection' not in str(e):
+                if _NOT_SUPPORTED in str(e):
+                    _set_with_date(domain)
+                elif 'rtc-reset-reinjection' not in str(e):
                     raise
             log.info(f"Guest clock resynced after restore (it was {behind:+.3f}s behind the host)")
             return True
@@ -82,11 +87,29 @@ def resync_guest_clock(vm: Any) -> bool:
     return False
 
 
-def _stale_guest_time(domain: Any) -> float:
-    """The guest wall clock right after the restore, before it is corrected (seconds since the epoch)."""
+def _set_with_date(domain: Any) -> None:
+    """Set the clock of a Linux guest with ``date``, for guest agents that do not do it themselves."""
+    argument = {'path': '/bin/date', 'arg': ['-u', '-s', f'@{time.time():.3f}']}
+    pid = _agent_reply(domain, 'guest-exec', argument)['pid']
+    for _ in range(_DATE_LOOKS):
+        status = _agent_reply(domain, 'guest-exec-status', {'pid': pid})
+        if status['exited']:
+            if status.get('exitcode') != 0:
+                raise ValueError(f"date failed in the guest: exit code {status.get('exitcode')}")
+            return
+        time.sleep(_DATE_LOOK_S)
+    raise ValueError('date did not finish in the guest')
+
+
+def _agent_reply(domain: Any, execute: str, arguments: dict[str, Any] | None = None) -> Any:
     import json
 
     import libvirt_qemu
 
-    reply = libvirt_qemu.qemuAgentCommand(domain, json.dumps({'execute': 'guest-get-time'}), 5, 0)
-    return int(json.loads(reply)['return']) / 1e9
+    command = {'execute': execute} | ({'arguments': arguments} if arguments else {})
+    return json.loads(libvirt_qemu.qemuAgentCommand(domain, json.dumps(command), 5, 0))['return']
+
+
+def _stale_guest_time(domain: Any) -> float:
+    """The guest wall clock right after the restore, before it is corrected (seconds since the epoch)."""
+    return int(_agent_reply(domain, 'guest-get-time')) / 1e9
