@@ -99,10 +99,12 @@ class RecordingMixin:
             await stop.wait()
         finally:
             loop.remove_signal_handler(signal.SIGINT)
-            if recorder.is_recording:
-                await recorder.stop()
+            recording = await recorder.stop() if recorder.is_recording else None
         if before is not None and (after := await _files(ctx)) is not None:
-            files.save(recorder.folder, before, files.compare(before, after))
+            changes = files.compare(before, after)
+            texts = [g.text for g in recording.reader.gestures if g.kind == 'type'] if recording else []
+            changes.typed = await files.find_typed(ctx.client, before, after, changes, texts)
+            files.save(recorder.folder, before, changes)
         server = getattr(ctx, 'mcp_server', None)
         search = screen_search(server.server_url) if server and getattr(server, 'server_url', None) else None
         return await _convert(recorder.folder, request.output_file, request.goal, search)

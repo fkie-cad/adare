@@ -77,8 +77,67 @@ def test_changes_become_tests():
     assert file_tests(FileChanges([str(i) for i in range(9)])) == []  # an unpacked archive
 
 
+class Disk:
+    """Files of the guest by path; what is not there cannot be pulled."""
+
+    def __init__(self, **contents):
+        self.contents, self.pulled = contents, []
+
+    async def pull_file_chunked(self, path, target):
+        self.pulled.append(path)
+        if path not in self.contents:
+            raise RuntimeError('gone')
+        target.write_bytes(self.contents[path])
+
+
+TEXT = 'Grüße from the test'
+
+
+@pytest.mark.parametrize(
+    ('content', 'size_before', 'found'),
+    [
+        (TEXT.encode(), None, (TEXT, 'utf-8')),
+        (b'old line\n' + TEXT.encode(), 9, (TEXT, 'utf-8')),
+        (TEXT.encode('utf-16'), None, (TEXT, 'BOM')),
+        (b'x' * 5 + TEXT.encode(), 25, None),  # it has hardly grown: the text may have been there
+        (b'PK\x03\x04\xff\xfe\x00', None, None),
+        (b'something else, long enough', None, None),
+        (b'x' * 1_000_001, None, None),
+    ],
+    ids=['new', 'appended', 'utf-16', 'was there', 'binary', 'other text', 'large'],
+)
+def test_the_typed_text_in_a_file_becomes_a_test(content, size_before, found):
+    before = {'f': (size_before, 1.0)} if size_before is not None else {}
+    after = {'f': (len(content), 2.0)}
+    changes = compare(before, after)
+    typed = asyncio.run(files.find_typed(Disk(f=content), before, after, changes, ['abc', 'from', f' {TEXT} ']))
+    assert typed == ({'f': found} if found else {})
+    changes.typed = typed
+    functions = [(test['function'], test['parameter'].get('content')) for test in file_tests(changes)]
+    if found:
+        assert functions == [('standard.file_content_contains', TEXT)]
+    else:
+        assert functions == ([] if size_before else [('standard.file_exists', None)])
+
+
+def test_a_file_that_is_gone_and_a_session_without_text():
+    after = {'f': (50, 2.0)}
+    changes = compare({}, after)
+    assert asyncio.run(files.find_typed(Disk(), {}, after, changes, [TEXT])) == {}
+    disk = Disk(f=b'abc')
+    assert asyncio.run(files.find_typed(disk, {}, after, changes, ['abc'])) == {}
+    assert disk.pulled == []
+
+
+def test_the_name_is_escaped_and_the_encoding_is_given():
+    changes = FileChanges(changed=['/a [1].txt'], typed={'/a [1].txt': (TEXT, 'BOM')})
+    (test,) = file_tests(changes)
+    assert test['parameter'] == {'dst': '/a [[]1].txt', 'content': TEXT, 'encoding': 'BOM'}
+    assert test['name'] == '1_a_1_txt_has_the_text'
+
+
 def test_the_changes_are_kept_with_the_recording(tmp_path):
-    before, changes = {'a': (1, 2.5)}, FileChanges(deleted=['a'])
+    before, changes = {'a': (1, 2.5)}, FileChanges(deleted=['a'], typed={'b': ('text', 'BOM')})
     assert files.load(tmp_path) is None
     files.save(tmp_path, before, changes)
     assert files.load(tmp_path) == (before, changes)

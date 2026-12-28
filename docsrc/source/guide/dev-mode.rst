@@ -370,6 +370,8 @@ What you did freely is turned into steps that do not depend on your timing or on
   ``"log_114.txt" selected``. A step for which neither exists is listed as not checked.
 - **Changed files become tests.** For up to 5 files that you created or deleted, the playbook gets
   ``standard.file_exists`` and ``standard.file_does_not_exist`` tests. Hidden folders and ``AppData`` are left out.
+- **Typed text is looked for in the files.** If a text file that you created or changed has got what you typed, the
+  playbook tests it with ``standard.file_content_contains``. A changed file must have grown by the length of the text.
 - **Typed text is one step**, without the typos you corrected.
 
 ADARE then restores the VM and replays the playbook (``--replays``, default 3), and rates it. A replay
