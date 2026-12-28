@@ -158,8 +158,9 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   guest agent got lost when ADARE connected again. Each connection now makes sure that the agent listens.
 - SMB shares: the folder ADARE shares with a guest, with the agent's access token in it, stayed in the host's temporary
   directory after a `dev` session. It is removed with the session, and files the guest wrote are copied back on every stop.
-- Windows guests on ARM no longer crash while they boot. The memory balloon device caused it, and nothing used it. The
-  crash left a black screen, so a start took up to three attempts and several minutes. A Windows start now has the
+- Windows guests on ARM no longer crash while they boot. The graphics driver crashed when another device was new to
+  Windows in the same start: the memory balloon, which nothing used and is gone, or the network card, which runs
+  without a shared folder or port forwarding had in another place than the image. The crash left a black screen, so a start took up to three attempts and several minutes. A Windows start now has the
   same 180 seconds as Linux: on a busy host, ADARE gave up a healthy one after 90.
 - macOS hosts: a message of more than 8 KB to the guest agent hung the agent for seconds. Windows guests never got
   their screen resolution (they stayed at 1024x768), and copying files through the agent got stuck. Files are now sent

@@ -472,6 +472,14 @@ class TestDomainXMLBuilderDevices:
         arguments = [element.get('value') for element in builder._domain.iter() if element.get('value')]
         assert [value.split(',')[0] for value in arguments if 'drive=hd0' in value] == [model]
 
+    @pytest.mark.parametrize(('guest_os', 'slots'), [('windows11', ['0x1f']), ('ubuntu2404', [])])
+    def test_windows_on_arm_finds_its_network_card_where_the_image_has_it(self, guest_os, slots):
+        """In another place it is a new card, and installing it crashed the graphics driver."""
+        builder = DomainXMLBuilder(MockVMConfig(guest_os=guest_os, architecture='aarch64', machine='virt'))
+        builder._devices = ET.Element('devices')
+        builder._add_network()
+        assert [address.get('slot') for address in builder._devices.iter('address')] == slots
+
     @pytest.mark.parametrize(('guest_os', 'model'), [('windows11', 'none'), ('ubuntu2404', 'virtio')])
     def test_no_memballoon_for_windows_on_arm(self, guest_os, model):
         """Windows 11 ARM crashed in most boots with it, on a black screen without a restart."""

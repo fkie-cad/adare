@@ -450,12 +450,13 @@ class DomainXMLBuilder:
             interface = ET.SubElement(self._devices, 'interface', type='user')
             ET.SubElement(interface, 'model', type='virtio')
 
-        if self._is_virt:
-            pass  # libvirt auto-assigns addresses on virt machine
-        elif self._is_q35:
+        if not self._is_virt:
             ET.SubElement(interface, 'address', **self._pci.address_for('network'))
-        else:
-            ET.SubElement(interface, 'address', **self._pci.address_for('network'))
+        elif self._is_windows:
+            # The place it has in the image build and in _add_network_commandline. Behind a port, where libvirt puts
+            # it, it is a new card for Windows, installed together with the graphics card. viogpudo.sys then reads
+            # an unset pointer, so the first start of nearly every overlay crashed.
+            ET.SubElement(interface, 'address', type='pci', domain='0', bus='0', slot='0x1f', function='0')
 
         self._add_secondary_network()
 
@@ -479,11 +480,7 @@ class DomainXMLBuilder:
         ET.SubElement(interface, 'source', network=network_name)
         ET.SubElement(interface, 'model', type='virtio')
 
-        if self._is_virt:
-            pass  # libvirt auto-assigns addresses on virt machine
-        elif self._is_q35:
-            ET.SubElement(interface, 'address', **self._pci.address_for('network_secondary'))
-        else:
+        if not self._is_virt:  # there libvirt assigns the address
             ET.SubElement(interface, 'address', **self._pci.address_for('network_secondary'))
 
     def _add_guest_agent_channel(self) -> None:

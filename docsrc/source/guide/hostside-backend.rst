@@ -198,9 +198,8 @@ under a second.
   the guest. ``created`` of ``file_timestamps`` is the creation time.
 * **Commands** are refused before the VM starts, as are the environment's installation steps: nothing
   outside can run them. Do them through the GUI, build them into the image, or use the agent backend.
-* **First start.** The first start of an image on ARM installs the graphics driver and can crash. ADARE then starts
-  the VM again when the screen stays dark for 40 seconds, up to three times. An image that was started and
-  shut down once does not have this problem.
+* **Dark screen.** If the screen stays dark for 40 seconds while Windows boots, ADARE stops the VM and starts it
+  again, up to three times.
 * **Not readable:** a BitLocker volume, and system files that Windows packed with LZX. A test on such a
   file is an error, never a wrong answer.
 

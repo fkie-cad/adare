@@ -62,9 +62,8 @@ SETTLE_SECONDS = 12.0
 #: A frame needs at least this share of non-black pixels to count as a desktop (not "Display output is not active.")
 DESKTOP_CONTENT_SHARE = 0.3
 MIN_BOOT_SECONDS = 25.0
-# The first start of a Windows image with the PCI graphics card installs its driver (viogpudo), which can
-# crash. Windows then restarts itself, and a restart inside a running QEMU on Apple hardware mostly dies: the
-# screen stays dark. A new QEMU process helps; an image that was started and shut down once is not affected.
+# A Windows that crashes while it boots restarts itself, and on Apple hardware that mostly dies inside the
+# running QEMU: the screen stays dark. Only a new QEMU process helps.
 DARK_SHARE = 0.02
 DARK_SECONDS = 40.0
 MAX_RESTARTS = 3

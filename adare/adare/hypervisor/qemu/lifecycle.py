@@ -261,8 +261,8 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
 
         Windows cold boot off a hard-killed image hangs ~independently ~45% of the
         time; retrying converts that to ~0.45**n (3 → ~9%, 4 → ~4%).
-        On ARM that hang was a crash caused by the memory balloon (see
-        ``DomainXMLBuilder._add_memballoon``); other causes were never looked for.
+        On ARM that hang was a crash of the graphics driver, whenever another virtio device was new to
+        Windows in the same start (see ``_add_network`` and ``_add_memballoon`` of ``DomainXMLBuilder``).
 
         Lowering it is warned about, loudly, because it is purely a debugging
         affordance and nothing in ADARE sets it: a Windows sweep is only usable
