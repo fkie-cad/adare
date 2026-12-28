@@ -192,6 +192,8 @@ def _boot_with_qga(
     qmp_sock: Path,
     qga_sock: Path,
     allow_emulation: bool,
+    disk_bus: str | None = None,
+    second_disk: Path | None = None,
 ) -> subprocess.Popen:
     """Boot *overlay* with a guest-agent channel and return the running process.
 
@@ -210,6 +212,8 @@ def _boot_with_qga(
         # An unwatched GUI window in CI or a background build is pure overhead;
         # on a terminal, showing it lets the operator see a stuck installer.
         headless=not sys.stdout.isatty(),
+        disk_bus=disk_bus,
+        second_disk=second_disk,
     )
     log.info('Booting provisioning session: %s', ' '.join(cmd))
     process = start_qemu(cmd)
@@ -388,6 +392,9 @@ def run_provision(
     deadline_minutes: int = _DEFAULT_DEADLINE_MINUTES,
     title: str = 'Build-time provisioning (Stage 2/2)',
     after_commands: Callable[[Path], None] | None = None,
+    disk_bus: str | None = None,
+    second_disk: Path | None = None,
+    flatten: bool = True,
 ) -> Path:
     """Provision *base_disk* into a standalone *dest_disk*, or raise.
 
@@ -404,6 +411,9 @@ def run_provision(
         title: Section heading; the creators' readiness pass reuses this stage.
         after_commands: Called with the guest-agent socket once every command
             succeeded, before the guest shuts down (e.g. to read its package list).
+        disk_bus: How the disk is attached ('virtio', or None for the usual way).
+        second_disk: A raw disk to attach as virtio-blk next to it.
+        flatten: If False, *dest_disk* is an overlay on *base_disk*, for another pass.
 
     Returns:
         *dest_disk*.
@@ -447,6 +457,8 @@ def run_provision(
             qmp_sock,
             qga_sock,
             allow_emulation,
+            disk_bus,
+            second_disk,
         )
 
         print_step('Waiting for the guest agent...')
@@ -479,9 +491,12 @@ def run_provision(
         _clean_shutdown(process, qmp_sock, build_log)
         process = None
 
-        print_step('Flattening the provisioned overlay into a standalone disk...')
-        flatten_overlay(overlay, dest_disk, compress=compress)
-        build_log.note(f'flattened to {dest_disk}')
+        if flatten:
+            print_step('Flattening the provisioned overlay into a standalone disk...')
+            flatten_overlay(overlay, dest_disk, compress=compress)
+            build_log.note(f'flattened to {dest_disk}')
+        else:
+            shutil.move(overlay, dest_disk)
         succeeded = True
         return dest_disk
     finally:

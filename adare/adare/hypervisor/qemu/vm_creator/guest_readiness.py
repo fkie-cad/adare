@@ -17,7 +17,8 @@ success; on failure it stays where it is and the error says so.
 The commands only fill what the answer files leave out, and leave alone what
 they set on purpose (some force an X11 session, so autologin is checked, not
 rewritten). Windows answer files already disable the lock screen, OOBE and
-updates, so Windows gets the checks only.
+updates, so Windows gets the checks only. Windows on ARM is also moved to a
+virtio disk here (see windows_virtio_disk).
 
 The desktop steps are shared with the playbook path (see playbook_provision),
 which applies them inside its own install session.
@@ -240,6 +241,25 @@ def make_guest_ready(
         return disk_path
     ready = disk_path.with_name(f'{disk_path.stem}.ready.qcow2')
     build_log = disk_path.with_name(f'{disk_path.stem}_readiness.log')
+    if os_def.platform == 'windows' and os_def.architecture == 'aarch64':
+        from adare.backend.vm.image_record import note_disk_bus
+        from adare.hypervisor.qemu.vm_creator.windows_virtio_disk import move_to_virtio
+
+        moved = move_to_virtio(
+            disk_path,
+            ready,
+            commands,
+            os_def=os_def,
+            ram_mb=ram_mb,
+            cpus=cpus,
+            build_log_path=build_log,
+            allow_emulation=allow_emulation,
+            compress=compress,
+        )
+        note_disk_bus(disk_path, 'virtio' if moved else None)
+        if moved:
+            os.replace(ready, disk_path)
+            return disk_path
     try:
         run_provision(
             base_disk=disk_path,

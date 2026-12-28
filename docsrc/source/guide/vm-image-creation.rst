@@ -382,6 +382,12 @@ guest-agent channel, and over the agent
   rewritten, since some answer files force an X11 session on purpose;
 * Windows, whose answer files already disable lock, OOBE and updates, reboots
   and must show ``adare`` logged on at the console.
+* Windows on ARM is moved from NVMe to a virtio disk first. QEMU cannot save the
+  state of a VM with an NVMe disk, so ``dev`` sessions had no checkpoints. The
+  disk boots once with a small virtio disk beside it, so that Windows loads the
+  driver, and then from virtio, where the checks run. The image record says
+  ``disk_bus: virtio``. If Windows does not start this way, the image stays on
+  NVMe, with a warning. Images built before stay on NVMe as well.
 
 The guest is then shut down cleanly and the overlay flattened (and compressed)
 into the final disk. If the agent never answers or a check fails, ``vm create``

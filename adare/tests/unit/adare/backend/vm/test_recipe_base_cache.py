@@ -463,3 +463,35 @@ def test_a_provisionless_recipe_never_enters_stage_two(tmp_path, monkeypatch):
     # Built straight into managed VM storage under the old naming, not the cache.
     assert creator.call_args.kwargs['vm_dir'] is None
     assert 'recipebase' not in creator.call_args.kwargs['vm_name']
+
+
+def test_the_disk_type_goes_from_the_install_to_the_final_disk(recipe_env):
+    """Windows ARM disks that boot from virtio are noted next to the disk, which is renamed on the way."""
+    from adare.backend.vm.image_record import note_disk_bus, noted_disk_bus
+
+    def _install(**kwargs):
+        built = kwargs['vm_dir'] / f"{kwargs['vm_name']}.qcow2"
+        built.write_bytes(b'w' * 2_000_000)
+        note_disk_bus(built, 'virtio')
+        return built
+
+    final = []
+
+    def _provision(base_disk, dest_disk, **options):
+        final.append((dest_disk, options.get('disk_bus')))
+        return dest_disk
+
+    with (
+        patch('adare.hypervisor.qemu.vm_creator.windows_creator.create_windows_vm', side_effect=_install),
+        patch('adare.hypervisor.qemu.vm_creator.provision_creator.run_provision', side_effect=_provision),
+        patch(
+            'adare.backend.vm.registration.load_vm_file_for_environment',
+            return_value={'vm_id': 'VM1', 'was_existing': False},
+        ),
+    ):
+        _run(recipe_env)
+
+    assert noted_disk_bus(_base_path(recipe_env)) == 'virtio'
+    ((disk, _),) = final
+    assert noted_disk_bus(disk) == 'virtio'
+    assert not list(recipe_env['base_cache'].glob('*.partial-*'))

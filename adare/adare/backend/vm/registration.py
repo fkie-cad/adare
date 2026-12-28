@@ -60,7 +60,7 @@ def retire_image(vm_id: str, replacing: Path | None = None) -> None:
     versions fail their integrity check instead of running on the new bytes.
     """
     from adare.backend.vm.exceptions import VMRemovalError
-    from adare.backend.vm.image_record import packages_path, record_path
+    from adare.backend.vm.image_record import sidecars
     from adare.backend.vm.removal import _is_managed, plan_vm_removal, teardown_unreferenced_vm
     from adare.database.api.environment import EnvironmentDbApi
 
@@ -84,7 +84,7 @@ def retire_image(vm_id: str, replacing: Path | None = None) -> None:
     overwritten = replacing is not None and disk.exists() and replacing.exists() and disk.samefile(replacing)
     if overwritten or (disk.exists() and _is_managed(disk)):
         # The record and package list describe the old image: they go with it
-        for sidecar in (record_path(disk), packages_path(disk)):
+        for sidecar in sidecars(disk):
             if sidecar.exists():
                 sidecar.rename(sidecar.with_name(sidecar.name.replace(disk.stem, retired, 1)))
     if overwritten:
@@ -177,6 +177,7 @@ def load_vm_file_for_environment(
     # The digest cache re-hashes only a disk whose size, mtime, ctime or inode
     # changed, so a disk that `vm create` or the vm_sha256 check just hashed is
     # not read again.
+    from adare.backend.vm.image_record import note_disk_bus, noted_disk_bus
     from adare.helperfunctions.digest_cache import cached_file_sha256
 
     file_hash = cached_file_sha256(vm_path)
@@ -225,5 +226,8 @@ def load_vm_file_for_environment(
         profile_name=profile_name,
     )
 
-    log.info(f"VM file loaded into database: {vm.name} (ID: {vm.id})")
-    return {'vm_id': vm.id, 'was_existing': False}
+    if bus := noted_disk_bus(vm_path):
+        note_disk_bus(Path(vm.file), bus)  # the managed copy of the disk
+    vm_id = vm.id
+    log.info(f"VM file loaded into database: {vm.name} (ID: {vm_id})")
+    return {'vm_id': vm_id, 'was_existing': False}

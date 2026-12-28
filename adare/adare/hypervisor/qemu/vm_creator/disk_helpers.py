@@ -88,16 +88,19 @@ def disk_device_args(
     *,
     bootindex: int = 0,
     drive_format: str = 'qcow2',
+    bus: str | None = None,
 ) -> list[str]:
     """Direct-QEMU -drive/-device args for the boot disk, per architecture.
 
     aarch64 → NVMe (native Windows driver, matches installation); writethrough
     cache (writeback corrupts under HVF). x86_64 → virtio-blk (viostor driver).
+    ``bus='virtio'`` attaches an aarch64 disk as virtio-blk, too, once the guest can boot from it.
     """
     cache = 'writethrough' if os_def.architecture == 'aarch64' else 'writeback'
     args = ['-drive', f'file={disk_path},format={drive_format},if=none,id=hd0,cache={cache}']
     if os_def.architecture == 'aarch64':
-        args += ['-device', f'nvme,drive=hd0,serial=boot,bootindex={bootindex}']
+        model = 'virtio-blk-pci' if bus == 'virtio' else 'nvme'
+        args += ['-device', f'{model},drive=hd0,serial=boot,bootindex={bootindex}']
     else:
         args += ['-device', 'virtio-blk-pci,drive=hd0']
     return args

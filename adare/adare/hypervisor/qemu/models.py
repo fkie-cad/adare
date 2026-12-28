@@ -45,6 +45,7 @@ class QEMUVMConfig:
     machine: str = 'pc'
     accel: str = 'kvm'
     drive_format: str = 'qcow2'
+    disk_bus: str | None = None  # 'virtio' if a Windows ARM disk boots from it; None: the usual one
     boot_mode: str = 'bios'  # 'bios' or 'uefi'
     network: str = 'user'
     port_forwarding_rules: dict[str, dict[str, Any]] = None  # Serialized port forwarding rules
@@ -117,6 +118,7 @@ class QEMUVMConfig:
             'machine': self.machine,
             'accel': self.accel,
             'drive_format': self.drive_format,
+            'disk_bus': self.disk_bus,
             'boot_mode': self.boot_mode,
             'network': self.network,
             'port_forwarding_rules': self.port_forwarding_rules,

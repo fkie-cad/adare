@@ -45,6 +45,7 @@ class MockVMConfig:
     libvirt_domain_name: str | None = None
     serial_console_log_path: str | None = None
     qemu_debug_log_path: str | None = None
+    disk_bus: str | None = None
     virtiofs_enabled: bool = True
     virtiofs_shares: list[dict[str, Any]] | None = field(default_factory=list)
 
@@ -454,6 +455,22 @@ class TestDomainXMLBuilderDevices:
         memballoon = root.find('.//memballoon')
         assert memballoon is not None
         assert memballoon.get('model') == 'virtio'
+
+    @pytest.mark.parametrize(
+        ('guest_os', 'bus', 'model'),
+        [
+            ('windows11', None, 'nvme'),
+            ('windows11', 'virtio', 'virtio-blk-pci'),
+            ('ubuntu2404', None, 'virtio-blk-pci'),
+        ],
+    )
+    def test_disk_of_an_arm_guest(self, guest_os, bus, model):
+        config = MockVMConfig(guest_os=guest_os, disk_bus=bus, architecture='aarch64', machine='virt')
+        builder = DomainXMLBuilder(config)
+        builder._domain = ET.Element('domain')
+        builder._add_qemu_commandline()
+        arguments = [element.get('value') for element in builder._domain.iter() if element.get('value')]
+        assert [value.split(',')[0] for value in arguments if 'drive=hd0' in value] == [model]
 
     @pytest.mark.parametrize(('guest_os', 'model'), [('windows11', 'none'), ('ubuntu2404', 'virtio')])
     def test_no_memballoon_for_windows_on_arm(self, guest_os, model):

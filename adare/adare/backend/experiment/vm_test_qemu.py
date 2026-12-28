@@ -150,6 +150,7 @@ async def create_qemu_vm_for_test(context):
 
     # Overlays need a qcow2 backing file: a non-qcow2 disk is converted once
     # into a managed template (see run_resources.resolve_template_disk).
+    from adare.backend.vm.image_record import disk_bus
     from adare.database.api.vm import VmApi
     from adare.hypervisor.qemu.run_resources import resolve_template_disk
 
@@ -177,6 +178,7 @@ async def create_qemu_vm_for_test(context):
         disk_path=str(template_disk),
         architecture=vm_architecture,
     )
+    context.vm.config.disk_bus = disk_bus(registered_vm.build_record, context.registered_disk_path)
     log.debug(f"Created QEMU VM instance for test: {context.vm_name}")
 
     # Create experiment overlay backed by the immutable base disk and point the

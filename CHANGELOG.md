@@ -70,6 +70,8 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   passwords no longer appear in the host's debug log.
 
 ### Added
+- New Windows images on ARM run from a virtio disk, so `dev` sessions on them can have checkpoints. The image build
+  moves the finished disk from NVMe and notes it in the image record (`disk_bus`). Existing images run as before.
 - Playbooks take `popups:`, a list of windows that may appear at any time and how to close them (`when`,
   `actions`, `max`). ADARE looks for them only when a step does not find its target, closes what is
   there and lets the step search again. The log and the result of the step say which rule ran.
@@ -149,6 +151,8 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
 ### Fixed
 - The guest's clock is set right after boot if it is off by more than two seconds. Windows guests on a host outside UTC
   ran hours ahead, so their timestamps were wrong. New Windows images read the hardware clock as UTC.
+- `vm create` and recipe builds could wait forever for a command in a Windows guest, or give up on it: an answer of the
+  guest agent got lost when ADARE connected again. Each connection now makes sure that the agent listens.
 - SMB shares: the folder ADARE shares with a guest, with the agent's access token in it, stayed in the host's temporary
   directory after a `dev` session. It is removed with the session, and files the guest wrote are copied back on every stop.
 - Windows guests on ARM no longer crash while they boot. The memory balloon device caused it, and nothing used it. The

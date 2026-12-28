@@ -6,8 +6,7 @@ execution and file transfer.
 
 Two differences from QMP matter here:
 
-- QGA sends **no greeting** and needs **no capabilities handshake** -- you
-  connect and send ``{"execute": ...}`` directly.
+- QGA sends **no greeting**; :class:`_Agent` asks for a sign of life itself.
 - A **fresh connection is opened per command**. The guest agent's exec PIDs and
   file handles are global to the agent (not per-connection), so a request/reply
   over its own short-lived socket is safe and avoids any stale buffered data
@@ -17,6 +16,7 @@ Two differences from QMP matter here:
 import base64
 import json
 import logging
+import secrets
 import socket
 import time
 from pathlib import Path
@@ -27,38 +27,74 @@ log = logging.getLogger(__name__)
 
 # Raw bytes of file data moved per guest-file-read / guest-file-write round-trip.
 _FILE_CHUNK = 256 * 1024
+# Seconds until an unanswered guest-sync is sent again.
+_SYNC_AGAIN = 2.0
 
 
 class QgaError(Exception):
     """Raised when a guest-agent command fails or the agent is unreachable."""
 
 
-def _connect(sock_path: Path, timeout: float = 10.0) -> socket.socket:
-    """Open a single connection to the QGA Unix socket (one attempt)."""
-    try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        sock.connect(str(sock_path))
-        return sock
-    except (ConnectionRefusedError, FileNotFoundError) as e:
-        raise QgaError(f'Could not connect to QGA socket {sock_path}: {e}') from e
+class _Agent:
+    """One connection to the guest agent, which has proven that the agent listens to it.
 
+    The agent of a Windows guest opens its side again after each connection, and what arrives meanwhile is
+    lost: one of many ``guest-exec-status`` polls was never answered. So a connection begins with
+    ``guest-sync``, repeated until its answer comes, which also skips answers to earlier connections.
+    """
 
-def _recv_json(sock: socket.socket) -> dict:
-    """Read one newline-delimited JSON object from *sock*."""
-    buf = b''
-    while b'\n' not in buf:
-        chunk = sock.recv(65536)
-        if not chunk:
-            break
-        buf += chunk
-    line, _, _ = buf.partition(b'\n')
-    if not line.strip():
-        raise QgaError('Empty response from guest agent')
-    try:
-        return json.loads(line.decode('utf-8', errors='replace'))
-    except json.JSONDecodeError as e:
-        raise QgaError(f'Malformed JSON from guest agent: {e}') from e
+    def __init__(self, sock_path: Path, timeout: float):
+        self._deadline = time.monotonic() + timeout
+        self._received = b''
+        self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self._socket.settimeout(timeout)
+            self._socket.connect(str(sock_path))
+            self._sync()
+        except (ConnectionRefusedError, FileNotFoundError) as e:
+            self._socket.close()
+            raise QgaError(f'Could not connect to QGA socket {sock_path}: {e}') from e
+        except (OSError, QgaError):
+            self._socket.close()
+            raise
+
+    def close(self) -> None:
+        self._socket.close()
+
+    def ask(self, command: dict) -> dict:
+        self._send(command)
+        return self._reply(self._deadline)
+
+    def _sync(self) -> None:
+        while True:
+            token = secrets.randbelow(2**31)
+            self._send({'execute': 'guest-sync', 'arguments': {'id': token}})
+            again = time.monotonic() + _SYNC_AGAIN
+            try:
+                while self._reply(min(again, self._deadline)).get('return') != token:
+                    pass
+                return
+            except TimeoutError:
+                if time.monotonic() >= self._deadline:
+                    raise
+
+    def _send(self, command: dict) -> None:
+        self._socket.settimeout(max(self._deadline - time.monotonic(), 0.01))
+        self._socket.sendall(json.dumps(command).encode() + b'\n')
+
+    def _reply(self, deadline: float) -> dict:
+        """The next newline-delimited JSON object."""
+        while b'\n' not in self._received:
+            self._socket.settimeout(max(deadline - time.monotonic(), 0.01))
+            chunk = self._socket.recv(65536)
+            if not chunk:
+                raise QgaError('Empty response from guest agent')
+            self._received += chunk
+        line, _, self._received = self._received.partition(b'\n')
+        try:
+            return json.loads(line.decode('utf-8', errors='replace'))
+        except json.JSONDecodeError as e:
+            raise QgaError(f'Malformed JSON from guest agent: {e}') from e
 
 
 def _command(sock_path: Path, execute: str, arguments: dict | None = None, timeout: float = 10.0):
@@ -71,16 +107,16 @@ def _command(sock_path: Path, execute: str, arguments: dict | None = None, timeo
     cmd: dict = {'execute': execute}
     if arguments is not None:
         cmd['arguments'] = arguments
-    sock = _connect(sock_path, timeout=timeout)
     try:
-        sock.sendall(json.dumps(cmd).encode() + b'\n')
-        resp = _recv_json(sock)
+        agent = _Agent(sock_path, timeout)
+        try:
+            resp = agent.ask(cmd)
+        finally:
+            agent.close()
     except OSError as e:
         # `execute` already carries the `guest-` prefix (e.g. 'guest-exec'); adding
         # another produced "guest-guest-exec" in operator-facing build logs.
         raise QgaError(f'{execute} transport error: {e}') from e
-    finally:
-        sock.close()
     if 'error' in resp:
         desc = resp['error'].get('desc', 'unknown error')
         raise QgaError(f'{execute} failed: {desc}')
@@ -230,8 +266,10 @@ def qga_exec(
     deadline = started + timeout
     next_progress = started + progress_interval
     poll_delays = backoff_delays(cap=poll_interval)
-    while time.monotonic() < deadline:
-        status = _command(sock_path, 'guest-exec-status', {'pid': pid}, timeout=_EXEC_REPLY_TIMEOUT)
+    while (remaining := deadline - time.monotonic()) > 0:
+        # A busy guest can take minutes to reply
+        reply_timeout = max(remaining, _EXEC_REPLY_TIMEOUT)
+        status = _command(sock_path, 'guest-exec-status', {'pid': pid}, timeout=reply_timeout)
         if status.get('exited', False):
             returncode = status.get('exitcode', status.get('signal', -1))
             out_b64 = status.get('out-data', '')

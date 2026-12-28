@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from adare.backend.environment.commands import environment_load
 from adare.backend.environment.database import resolve_environment_identifier
 from adare.backend.environment.exceptions import EnvironmentDoesNotExistInDatabase
+from adare.backend.vm import image_record
 from adare.backend.vm.database import get_vm_by_name
 from adare.database.api.environment import EnvironmentDbApi
 from adare.exceptions import DataStructuringError
@@ -280,6 +281,10 @@ def _interactive_extend(
     # environment created" with the (None, False) sentinel.
     if not store:
         return None, False
+
+    # The new disk is attached like the one it comes from.
+    base_image = image_record.record_of(source_view['vm_id']) if source_view.get('vm_id') else None
+    image_record.note_disk_bus(dest, base_image[1].get('disk_bus') if base_image else None)
 
     # Fold the commands typed in the console into the recorded installs (dedup by
     # name, later wins) so the new environment is reproducible declaratively.

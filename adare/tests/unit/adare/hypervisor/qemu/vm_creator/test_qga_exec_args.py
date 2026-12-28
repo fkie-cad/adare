@@ -156,4 +156,5 @@ def test_exec_waits_for_a_slow_launch(monkeypatch):
 
     assert qga_utils.qga_exec('qga.sock', 'exit 0', shell='powershell') == (0, '', '')
     assert timeouts['guest-exec'] > 13
-    assert timeouts['guest-exec-status'] > 13
+    # A guest that installs a driver took minutes to reply; the step's own timeout decides
+    assert 3000 < timeouts['guest-exec-status'] <= 3600

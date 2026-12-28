@@ -79,6 +79,7 @@ import attrs
 
 from adare.backend.environment.exceptions import EnvironmentLoadFailed
 from adare.backend.vm import database as vm_database
+from adare.backend.vm.image_record import note_disk_bus, noted_disk_bus
 from adare.backend.vm.provision import (
     ProvisionSchemaError,
     expand_provision,
@@ -616,7 +617,7 @@ def _discard_stale_partial_builds(base_name: str) -> None:
     why the previous attempt failed, and nothing reads them by name.
     """
     for leftover in sorted(RECIPE_BASE_CACHE_DIR.glob(f'{base_name}.partial*')):
-        if leftover.suffix != '.qcow2' and not leftover.name.endswith('-nvram.fd'):
+        if leftover.suffix != '.qcow2' and not leftover.name.endswith(('-nvram.fd', '.disk-bus.txt')):
             continue
         try:
             leftover.unlink()
@@ -683,6 +684,8 @@ def _install_base_disk(
         sibling = RECIPE_BASE_CACHE_DIR / f'{partial_name}{suffix}'
         if sibling.exists():
             os.replace(sibling, RECIPE_BASE_CACHE_DIR / f'{base_name}{suffix}')
+    note_disk_bus(base_path, noted_disk_bus(built))
+    note_disk_bus(built, None)
     log.info('Published recipe base disk: %s', base_path)
     return base_path
 
@@ -814,6 +817,8 @@ def _provision_disk(
     VMS_DIR.mkdir(parents=True, exist_ok=True)
     build_log_path = RECIPE_BUILD_LOG_DIR / f'provision-{recipe_hash[:12]}.log'
     try:
+        # A disk that boots from virtio also boots from NVMe, so this stage needs no difference
+        note_disk_bus(dest_path, noted_disk_bus(base_path))
         return run_provision(
             base_disk=base_path,
             dest_disk=dest_path,
@@ -830,6 +835,7 @@ def _provision_disk(
         # Never leave a half-provisioned artifact behind: it would look like a
         # valid cached disk for this recipe hash on the next load.
         dest_path.unlink(missing_ok=True)
+        note_disk_bus(dest_path, None)
         raise EnvironmentLoadFailed(
             log,
             f'build-time provisioning failed, so no environment was created: {e}',

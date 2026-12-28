@@ -61,6 +61,8 @@ def build_post_install_qemu_cmd(
     qga_sock_path: Path | None = None,
     allow_emulation: bool = False,
     headless: bool = False,
+    disk_bus: str | None = None,
+    second_disk: Path | None = None,
 ) -> list[str]:
     """Build the QEMU argv that boots a *finished* disk (no ISO, no -no-reboot).
 
@@ -82,6 +84,8 @@ def build_post_install_qemu_cmd(
         headless: Use ``-display none`` instead of a native window. Provisioning
             turns this on when it is not attached to a TTY (CI, background runs),
             where an unwatched window is pure overhead.
+        disk_bus: How the disk is attached, see :func:`disk_helpers.disk_device_args`.
+        second_disk: A raw disk to attach as virtio-blk.
 
     Returns:
         The full QEMU argv.
@@ -101,7 +105,9 @@ def build_post_install_qemu_cmd(
     ]
     # Boot from installed disk — per-arch controller matching installation
     # (aarch64 NVMe / x86_64 virtio-blk) so Windows finds its boot driver.
-    cmd += disk_device_args(disk_path, os_def, bootindex=0)
+    cmd += disk_device_args(disk_path, os_def, bootindex=0, bus=disk_bus)
+    if second_disk is not None:
+        cmd += ['-drive', f'file={second_disk},format=raw,if=none,id=hd1', '-device', 'virtio-blk-pci,drive=hd1']
     # QMP for ACPI shutdown
     cmd += ['-qmp', f'unix:{qmp_sock_path},server=on,wait=off']
 

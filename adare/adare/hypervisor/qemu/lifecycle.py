@@ -77,6 +77,7 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
             context: ExperimentRunCtx with vm_name (the run instance) and guest_platform set
         """
         from adare.backend.environment import database as environment_database
+        from adare.backend.vm.image_record import disk_bus
         from adare.database.api.vm import VmApi
         from adare.hypervisor.qemu.run_resources import resolve_template_disk, seed_run_tpm
         from adare.hypervisor.qemu.vm import QEMUVM
@@ -154,6 +155,7 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
             resolution=context.config.vm_display_resolution,
             hypervisor_config=environment_metadata.hypervisor_config if environment_metadata else None,
         )
+        context.vm.config.disk_bus = disk_bus(source_vm.build_record, Path(source_vm.file))
         log.debug(f"Created QEMU VM instance: {context.vm_name}")
 
         # The run boots a copy of the environment's vTPM under its own (random)

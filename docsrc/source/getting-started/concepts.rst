@@ -70,7 +70,8 @@ Environments run on images; several environments can share one.
 - **Every image has a record**: ``<disk>.image.yml`` next to the disk, shown by
   ``adare vm info``. It states how the disk was built (install method, OS profile and
   its hash, ISO and its SHA256, setup level, ADARE version and commit, QEMU version,
-  date), the guest's package list (``<disk>.packages.txt``, Linux), where the image is
+  date), the guest's package list (``<disk>.packages.txt``, Linux), how the disk
+  is attached if not the usual way (``disk_bus``), where the image is
   published, and the checks run on it (``adare vm test``). It is a record, not a
   recipe: nothing is rebuilt from it.
 - **Share one** by uploading the disk, recording its URL with

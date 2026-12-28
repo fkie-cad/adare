@@ -62,6 +62,33 @@ def packages_path(disk: Path) -> Path:
     return disk.with_name(f'{disk.stem}.packages.txt')
 
 
+def disk_bus_path(disk: Path) -> Path:
+    return disk.with_name(f'{disk.stem}.disk-bus.txt')
+
+
+def sidecars(disk: Path) -> tuple[Path, ...]:
+    """The files that describe *disk* and go where it goes."""
+    return record_path(disk), packages_path(disk), disk_bus_path(disk)
+
+
+def note_disk_bus(disk: Path, bus: str | None) -> None:
+    """Store how *disk* is attached to a VM, if not the way its system and architecture usually are."""
+    if bus:
+        disk_bus_path(disk).write_text(f'{bus}\n', encoding='utf-8')
+    else:
+        disk_bus_path(disk).unlink(missing_ok=True)
+
+
+def noted_disk_bus(disk: Path) -> str | None:
+    path = disk_bus_path(disk)
+    return path.read_text(encoding='utf-8').strip() or None if path.is_file() else None
+
+
+def disk_bus(build_record: str | None, disk: Path) -> str | None:
+    """How the registered image *disk* is attached: by its record, else by the note next to the disk."""
+    return (from_json(build_record) or {}).get('disk_bus') or noted_disk_bus(disk)
+
+
 def now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
 
@@ -152,6 +179,7 @@ def build_entry(
 def new_record(
     *, disk: Path, sha256: str, hypervisor: str, os_block: dict, build: dict | None, disk_format: str | None = None
 ) -> dict:
+    bus = noted_disk_bus(disk)
     return {
         'record_version': RECORD_VERSION,
         'sha256': sha256,
@@ -160,6 +188,7 @@ def new_record(
         'os': os_block,
         'build': build,
         'packages': _packages_entry(disk),
+        **({'disk_bus': bus} if bus else {}),
         'published': [],
         'checks': [],
     }
