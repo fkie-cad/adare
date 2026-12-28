@@ -22,6 +22,8 @@ pytestmark = pytest.mark.unit
 class FakeTargetResolution:
     """Stands in for TargetResolutionExecutor: clicks succeed, the verify target appears on a schedule."""
 
+    popups = None
+
     def __init__(self, appears_after_click: int | None, click_ok: bool = True):
         self.appears_after_click = appears_after_click
         self.click_ok = click_ok

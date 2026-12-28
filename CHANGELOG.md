@@ -70,6 +70,12 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   passwords no longer appear in the host's debug log.
 
 ### Added
+- Playbooks take `popups:`, a list of windows that may appear at any time and how to close them (`when`,
+  `actions`, `max`). ADARE looks for them only when a step does not find its target, closes what is
+  there and lets the step search again. The log and the result of the step say which rule ran.
+- `wait_until` can ask the guest: `file_exists` (a path, also with `* ? [ ]`) and `process_running`, also
+  inside `all`, `any` and `not`. `--backend hostside` refuses them before it starts the VM.
+- `adare dev record` tests that a text file you created or changed holds what you typed.
 - Post-setup steps take `admin` (root / elevated), `allow_failure` (a failure is a stage warning
   and a line in the run summary, the run goes on) and `timeout` (seconds, default 600). `adare env
   extend --install` gains `--admin`, `--allow-failure` and `--timeout`. Every step's command,

@@ -161,6 +161,9 @@ class VariableResolver:
             condition.exists = self.resolve_target_variables(condition.exists, execution_context)
         if getattr(condition, 'not_exists', None):
             condition.not_exists = self.resolve_target_variables(condition.not_exists, execution_context)
+        for name in ('file_exists', 'process_running'):
+            if getattr(condition, name, None):
+                setattr(condition, name, self.replace_variables(getattr(condition, name), execution_context))
         for group in ('all', 'any'):
             nested = getattr(condition, group, None)
             if nested:

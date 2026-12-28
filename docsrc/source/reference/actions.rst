@@ -395,6 +395,39 @@ can use any variable the playbook defines. They never change the run's failed st
 counts; a failing step is logged and the remaining steps still run. No ``on_failure`` list
 means nothing runs after a failure, exactly as before.
 
+.. _popups:
+
+Pop-ups
+=======
+
+Some windows appear in one run and not in the next: an update notice, a tip of the day. The
+playbook-level ``popups:`` list says how to close them, wherever they appear:
+
+.. code-block:: yaml
+
+   popups:
+     - when: {exists: {text: "Update available"}}
+       actions:
+         - click:
+             target: {text: "Later"}
+       max: 3
+   actions:
+     - click:
+         target: {text: "File"}
+
+ADARE looks for them **only when a step does not find its target**: the target of a click, drag,
+scroll or goto, what a ``verify`` asks for, or the condition of a ``wait_until``. A run without a
+pop-up therefore searches nothing extra. After the ``actions`` of a rule, the step searches again; a
+``wait_until`` gets its full time again.
+
+- ``when``: any condition of :doc:`actions/flow/wait_until`
+- ``actions``: the steps that close the window. They do not look for pop-ups themselves
+- ``max``: how often the rule may run in one run (default: 3). After that the step fails
+
+The log names each rule that ran, and the result of the step has it in ``popups``. Tests and the
+``when`` of a ``block`` never close anything: for them, a target that is not there is an answer.
+In a playbook with several machines, a rule runs on the machine of the step.
+
 Test Failure Handling
 ======================
 

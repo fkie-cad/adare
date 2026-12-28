@@ -14,6 +14,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+import attrs
+
 from adare.types.playbook import (
     BACKGROUND_CAPTURE,
     ActionTestAction,
@@ -392,6 +394,9 @@ class VariableUsageValidator(PlaybookValidator):
             self._extract_from_target(
                 condition.not_exists, f'{field_prefix}.not_exists', action_index, action_type, references
             )
+        elif text := condition.file_exists or condition.process_running:
+            name = 'file_exists' if condition.file_exists else 'process_running'
+            self._extract_from_string(text, f'{field_prefix}.{name}', action_index, action_type, references)
         elif condition.all:
             for idx, subcond in enumerate(condition.all):
                 self._extract_from_wait_condition(
@@ -845,17 +850,22 @@ def validate_playbook(playbook: Playbook) -> None:
     machine_routing_validator = MachineRoutingValidator()
     archive_dst_validator = ArchiveDstValidator()
 
-    # on_failure steps are validated like main steps (variables, filters, machine routing):
-    # validate a view where they follow the main actions. Their indices continue after the
-    # main ones and are re-labelled in the messages below.
+    # The steps outside of `actions` are validated like main steps (variables, filters, machine
+    # routing): validate a view where they follow the main actions. Their indices continue after
+    # the main ones and are re-labelled in the messages below.
+    extra = [(step, f'on_failure step {i}') for i, step in enumerate(playbook.on_failure, 1)]
+    first_machine = next(iter(playbook.machines or {}), None)
+    for number, rule in enumerate(playbook.popups, 1):
+        steps = [WaitUntilAction(condition=rule.when), *rule.actions]
+        for i, step in enumerate(steps):
+            if getattr(step, 'machine', '') is None:  # it runs on the machine of the step that failed
+                step = attrs.evolve(step, machine=first_machine)
+            extra.append((step, f'popups rule {number}, step {i}' if i else f'popups rule {number}'))
     main_count = len(playbook.actions)
-    on_failure = list(getattr(playbook, 'on_failure', None) or [])
-    if on_failure:
-        import attrs
-
-        playbook_view = attrs.evolve(playbook, actions=[*playbook.actions, *on_failure], on_failure=[])
-    else:
-        playbook_view = playbook
+    playbook_view = playbook
+    if extra:
+        steps = [*playbook.actions, *(step for step, _ in extra)]
+        playbook_view = attrs.evolve(playbook, actions=steps, on_failure=[], popups=[])
 
     validators = [
         settings_validator,
@@ -874,11 +884,10 @@ def validate_playbook(playbook: Playbook) -> None:
         result = validator.validate(playbook_view)
         combined_result.merge(result)
 
-    if on_failure:
-        for error in combined_result.errors:
-            if error.action_index is not None and error.action_index >= main_count:
-                error.message = f"[on_failure step {error.action_index - main_count + 1}] {error.message}"
-                error.action_index = None
+    for error in combined_result.errors:
+        if error.action_index is not None and error.action_index >= main_count:
+            error.message = f"[{extra[error.action_index - main_count][1]}] {error.message}"
+            error.action_index = None
 
     # Log warnings
     for warning in combined_result.warnings:

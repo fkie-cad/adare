@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from adare.backend.experiment.clock import ClockRecorder
+from adare.backend.experiment.popups import Popups
 from adare.backend.experiment.target_resolver import MCPConditionChecker, MCPTargetResolver
 from adare.backend.experiment.websocket_client import AdareVMClient
 from adare.types.playbook import (
@@ -89,6 +90,10 @@ class MachineHandles:
     target_resolver: MCPTargetResolver | None = None
     condition_checker: MCPConditionChecker | None = None
 
+    @property
+    def guest_os(self) -> str:
+        return str(self.vm_os or getattr(self.vm, 'guest_os', None) or 'linux')
+
 
 class ActionExecutor:
     """
@@ -145,6 +150,7 @@ class ActionExecutor:
                 )
             }
         self._primary_machine_key = next(iter(self.machines))
+        self.current_machine = self._primary_machine_key
         primary = self.machines[self._primary_machine_key]
 
         self.client = primary.client
@@ -195,6 +201,11 @@ class ActionExecutor:
             flow_console=flow_console,
         )
 
+        self.flow_control.guest_os = primary.guest_os
+
+        self.popups = Popups(self)
+        self.target_resolution.popups = self.popups
+
         self.test_actions = TestActionsExecutor(experiment_run_directory=experiment_run_directory, playbook=playbook)
 
         settings = getattr(playbook, 'settings', None)
@@ -207,6 +218,11 @@ class ActionExecutor:
         # The guest clock is read through QGA or the in-guest agent; the host-side backend has neither.
         clock_enabled = getattr(settings, 'clock_log', True) and not getattr(self.client, 'is_hostside', False)
         self.clock = ClockRecorder(experiment_run_directory, self.execution_context, enabled=clock_enabled)
+
+    def bind_machine(self, key: str | None) -> None:
+        """Send the next steps to the machine ``key`` (the primary one if there is no such machine)."""
+        self.current_machine = key if key in self.machines else self._primary_machine_key
+        self._rebind_to_machine(self.machines[self.current_machine])
 
     def _rebind_to_machine(self, handles: MachineHandles) -> None:
         """Point this executor and its sub-executors at one machine's handles.
@@ -237,6 +253,7 @@ class ActionExecutor:
                 gui_executor.vm = handles.vm
 
         self.flow_control.client = handles.client
+        self.flow_control.guest_os = handles.guest_os
         self.flow_control.condition_checker = handles.condition_checker
 
     def set_test_loader(self, test_loader):
@@ -302,6 +319,7 @@ class ActionExecutor:
         try:
             # Set action prefix for find-step screenshots
             self.target_resolution.current_action_prefix = action_context
+            self.popups.begin_step(variable_resolver)
 
             # Resolve variables in action fields first
             if variable_resolver:
@@ -316,7 +334,7 @@ class ActionExecutor:
             target_key = getattr(resolved_action, 'machine', None)
             if target_key is None:
                 target_key = self._primary_machine_key
-            self._rebind_to_machine(self.machines.get(target_key, self.machines[self._primary_machine_key]))
+            self.bind_machine(target_key)
 
             action_type = type(resolved_action).__name__
             description = getattr(resolved_action, 'description', '')
@@ -426,6 +444,8 @@ class ActionExecutor:
 
             if bracket and not is_test:
                 await self.clock.probe('after', action_type, description, target_key, self.client, self.vm)
+
+            self.popups.report(result)
 
             # Evidence for negative tests: skipped / unchanged / failed GUI actions (nested ones too)
             self.test_actions.effect_ledger.record_action(resolved_action, result)

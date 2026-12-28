@@ -331,10 +331,16 @@ class HostsideSession:
         self.testfunctions = import_basictest_subclasses(directory=path) if path.exists() else {}
 
     def _test_preflight(self) -> list[str]:
+        from adare.backend.experiment.execution.guest_conditions import asked_in_guest
         from adare.backend.hostside.testing import HostsideTestExecutor
 
         tests = getattr(self.context.playbook, 'tests', None) or []
-        return HostsideTestExecutor.validate_offline(tests, self.testfunctions) if tests else []
+        problems = HostsideTestExecutor.validate_offline(tests, self.testfunctions) if tests else []
+        problems += [
+            f'condition {label!r}: nobody in the guest can be asked while it runs; wait for something on the screen'
+            for label in asked_in_guest(self.context.playbook)
+        ]
+        return problems
 
     # ------------------------------------------------------------------- boot
 

@@ -356,6 +356,9 @@ class PlaybookApi(ProjectDatabaseApi):
             return {"exists": self._target_to_json(condition.exists)}
         if condition.not_exists is not None:
             return {"not_exists": self._target_to_json(condition.not_exists)}
+        for name in ('file_exists', 'process_running'):
+            if getattr(condition, name) is not None:
+                return {name: getattr(condition, name)}
         if condition.all is not None:
             return {"all": [self._serialize_wait_condition(c) for c in condition.all]}
         if condition.any is not None:

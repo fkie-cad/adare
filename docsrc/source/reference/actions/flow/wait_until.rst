@@ -55,6 +55,23 @@ Usage Examples
                  text: "Export"
          timeout: 20.0
 
+**Wait for the Guest**
+
+A program can be done long before or after the screen shows it. ``file_exists`` and
+``process_running`` ask the guest instead of reading the screen:
+
+.. code-block:: yaml
+
+   actions:
+     - wait_until:
+         condition:
+           all:
+             - file_exists: "/home/adare/Documents/report*.pdf"
+             - not:
+                 process_running: soffice
+         initial_delay: 0
+         timeout: 60.0
+
 Parameters
 ----------
 
@@ -73,7 +90,7 @@ Parameters
      - Maximum wait time in seconds (default: 60.0)
    * - ``check_interval``
      - float
-     - Delay between condition checks (default: 0.0)
+     - Delay between condition checks (default: 3.0)
    * - ``initial_delay``
      - float
      - Delay before first check (default: 5.0)
@@ -86,9 +103,13 @@ Condition Types
 
 - ``exists``: Wait for GUI element to appear
 - ``not_exists``: Wait for GUI element to disappear
+- ``file_exists``: A regular file is at this absolute path in the guest. ``* ? [ ]`` match several
+  names. The file may still be written: also wait for the program or for the window to close
+- ``process_running``: A process runs in the guest. Linux: a regular expression on the whole command
+  line, like ``pgrep -f``. Windows: the name of the program, with or without ``.exe``
 - ``all``: All sub-conditions must be true (AND)
 - ``any``: Any sub-condition must be true (OR)
-- ``negate``: Condition must be false (NOT)
+- ``not``: Condition must be false (NOT)
 
 Skip Conditions
 ---------------
@@ -145,6 +166,10 @@ Notes
 -----
 
 - GUI elements located via image matching or text OCR
+- ``file_exists`` and ``process_running`` need the guest agent: ``--backend hostside`` refuses the
+  playbook before it starts the VM
+- If the guest does not answer, the condition is neither true nor false, and ADARE asks again
+- Windows that may be in the way: see :ref:`popups`
 - Timeout causes action failure if condition not met
 - Use ``check_interval`` to reduce CPU usage during long waits
 

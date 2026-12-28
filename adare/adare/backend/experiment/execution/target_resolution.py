@@ -11,6 +11,7 @@ import logging
 import re
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import attrs
 
@@ -20,6 +21,9 @@ from adare.types.step_actions import ExecuteAction, FindAction
 from adare.types.targets import default_strategy
 
 from .base import ActionResult, get_target_info, serialize_target
+
+if TYPE_CHECKING:
+    from adare.backend.experiment.popups import Popups
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +68,8 @@ class TargetResolutionExecutor:
         self.resolution_frame: str | None = None
         self.current_action_prefix: str | None = None
         self._manifest_initialized = False
+        # The playbook's rules for windows that may be in the way (set by ActionExecutor)
+        self.popups: Popups | None = None
 
         # Successful matches by _cache_key(), see cache_match()
         self.last_match_cache = {}
@@ -141,6 +147,15 @@ class TargetResolutionExecutor:
         return None, None, None
 
     async def resolve_target_with_steps(
+        self, target, parent_action_id: str = None, event_emitter=None, action_context: str = None
+    ) -> tuple[int, int] | None:
+        """Resolve the target; if it is not there, close known pop-ups and search again."""
+        while True:
+            coords = await self._search_target(target, parent_action_id, event_emitter, action_context)
+            if coords or not self.popups or not await self.popups.close():
+                return coords
+
+    async def _search_target(
         self, target, parent_action_id: str = None, event_emitter=None, action_context: str = None
     ) -> tuple[int, int] | None:
         """Resolve target with find step emitted as action event."""

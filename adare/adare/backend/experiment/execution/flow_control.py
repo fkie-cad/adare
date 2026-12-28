@@ -26,6 +26,7 @@ from adare.types.playbook import (
 )
 from adare.types.targets import default_strategy
 
+from . import guest_conditions
 from .base import ActionResult
 
 log = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ class FlowControlExecutor:
         self.experiment_run_id = experiment_run_id
         self.execution_context = execution_context if execution_context is not None else {}
         self.flow_console = flow_console
+        self.guest_os = ''  # set by ActionExecutor, with the client
 
     async def execute_block(
         self,
@@ -429,6 +431,8 @@ class FlowControlExecutor:
                         condition_desc = f"not_exists_text_{t.text[:10]}"
                     elif t.image:
                         condition_desc = "not_exists_img"
+                elif action.condition.file_exists or action.condition.process_running:
+                    condition_desc = "file_exists" if action.condition.file_exists else "process_running"
 
                 check_context = f"wait_until_{check_count}_{condition_desc}"
 
@@ -590,12 +594,18 @@ class FlowControlExecutor:
                     log.warning(f"Condition evaluation failed on check #{check_count}: {e}")
                     last_screenshot_base64 = None  # nothing was searched: never skip the next check as "no change"
 
+                # A pop-up may cover what is waited for. Without it the step has its full time again.
+                popups = self.target_resolution.popups
+                time_left = time.time() - start_time < action.timeout
+                if popups and not should_skip_check and await popups.close(waiting=time_left):
+                    start_time = time.time()
+                    continue
+
                 # Check timeout AFTER each evaluation attempt
                 timeout_result = self._wait_until_timeout_result(action, start_time, check_count, last_screenshot_path)
                 if timeout_result:
                     return timeout_result
 
-                # Sleep for check_interval before next attempt (only if check_interval > 0)
                 # Sleep for check_interval before next attempt (only if check_interval > 0)
                 # If we skipped due to pixel change optimization, enforce a minimum poll interval
                 interval = action.check_interval
@@ -659,6 +669,12 @@ class FlowControlExecutor:
                 self.target_resolution.last_target = target
                 target_match = await self.target_resolution.target_resolver.resolve_target(target, screenshot_base64)
                 return target_match is None
+
+            if condition.file_exists is not None:
+                return await guest_conditions.file_exists(self.client, condition.file_exists, self.guest_os)
+
+            if condition.process_running is not None:
+                return await guest_conditions.process_running(self.client, condition.process_running, self.guest_os)
 
             # Boolean operators: all/any/not
             if condition.all is not None:

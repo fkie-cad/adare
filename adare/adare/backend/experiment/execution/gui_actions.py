@@ -220,7 +220,9 @@ class GUIActionsMixin(_Host):
             else:
                 log.warning("Verify: could not take a screenshot")
             if time.monotonic() >= deadline:
-                return False
+                popups = self.target_resolution.popups
+                if not popups or not await popups.close():
+                    return False
             await asyncio.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
 
     async def execute_drag(self, action: DragAction, parent_event_id: str = None, event_emitter=None) -> ActionResult:

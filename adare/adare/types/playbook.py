@@ -431,28 +431,42 @@ class BlockAction:
 class WaitCondition:
     """Recursive boolean condition for wait_until actions."""
 
-    # Leaf conditions (mutually exclusive with operators)
+    # Leaf conditions: the screen
     exists: Target | None = None
     not_exists: Target | None = None
 
-    # Boolean operators (mutually exclusive with leaf conditions)
+    # Leaf conditions: the guest (see execution/guest_conditions.py)
+    file_exists: str | None = None  # absolute path, may contain * ? [ ]
+    process_running: str | None = None  # Linux: regex on the command line, Windows: program name
+
+    # Boolean operators
     all: list[WaitCondition] | None = None  # AND logic
     any: list[WaitCondition] | None = None  # OR logic
     negate: WaitCondition | None = None  # NOT logic
 
     def __attrs_post_init__(self):
         """Validation: exactly one field must be set."""
-        fields_set = sum(
-            [
-                self.exists is not None,
-                self.not_exists is not None,
-                self.all is not None,
-                self.any is not None,
-                self.negate is not None,
-            ]
-        )
-        if fields_set != 1:
+        if len(self._set_fields()) != 1:
             raise ValueError("WaitCondition must have exactly one field set")
+        if self.file_exists == '' or self.process_running == '':
+            raise ValueError("WaitCondition.file_exists and process_running need a value")
+
+    def _set_fields(self) -> list[str]:
+        return [field.name for field in attrs.fields(type(self)) if getattr(self, field.name) is not None]
+
+    @property
+    def label(self) -> str:
+        """What is waited for, in a few words."""
+        name = self._set_fields()[0]
+        value = getattr(self, name)
+        if isinstance(value, list):
+            return f'{name}({", ".join(condition.label for condition in value)})'
+        return f'{"not" if name == "negate" else name} {value if isinstance(value, str) else value.label}'
+
+    def leaves(self) -> list[WaitCondition]:
+        """The conditions without an operator in this tree."""
+        nested = self.all or self.any or ([self.negate] if self.negate else [])
+        return [leaf for condition in nested for leaf in condition.leaves()] if nested else [self]
 
     def validate_depth(self, current_depth=0, max_depth=10):
         """Prevent infinite recursion by checking nesting depth."""
@@ -569,6 +583,20 @@ class MachineSpec:
 
 
 @attrs.define
+class PopupRule:
+    """A window that may appear at any time. Looked for only when a step does not find its target."""
+
+    when: WaitCondition
+    actions: list[ActionType]
+    max: int = 3  # times per run
+
+    def __attrs_post_init__(self):
+        self.when.validate_depth()
+        if not self.actions or self.max < 1:
+            raise ValueError('a popups rule needs actions, and max must be 1 or more')
+
+
+@attrs.define
 class Playbook:
     actions: list[ActionType]
     settings: Settings = attrs.Factory(Settings)
@@ -582,6 +610,7 @@ class Playbook:
     # the run ends. They never change the run's failed status; a failing step inside the list
     # is logged and the remaining steps still run.
     on_failure: list[ActionType] = attrs.Factory(list)
+    popups: list[PopupRule] = attrs.Factory(list)
 
 
 def parse_playbook(yaml_path: str | Path) -> Playbook:  # Accept Path or str
@@ -860,6 +889,11 @@ def _structure_wait_condition(obj, converter):
     if 'not_exists' in obj:
         target = converter.structure(obj['not_exists'], Target)
         return WaitCondition(not_exists=target)
+    for name in ('file_exists', 'process_running'):
+        if name in obj:
+            if not isinstance(obj[name], str):
+                raise ValueError(f"{name} needs a text, got: {obj[name]!r}")
+            return WaitCondition(**{name: obj[name]})
     if 'all' in obj:
         conditions = [_structure_wait_condition(condition, converter) for condition in obj['all']]
         return WaitCondition(all=conditions)
@@ -917,6 +951,7 @@ _STRICT_CLASSES = (
     Offset,
     TextMatchConfig,
     MachineSpec,
+    PopupRule,
     Test,
 )
 
@@ -924,7 +959,7 @@ _STRICT_CLASSES = (
 # Strict classes that are also checked when nested inside another structured class (the
 # inner converter below). Actions nested under ``Playbook`` are deliberately NOT here:
 # turning that on rejects playbooks that parse today (see test_playbook_test_strict.py).
-_NESTED_STRICT_CLASSES = (Test,)
+_NESTED_STRICT_CLASSES = (Test, PopupRule)
 
 
 def _register_strict_hooks(converter):
