@@ -55,6 +55,11 @@ def apply_run_options(
         log.info(f"Using guest backend: {config.backend}")
 
 
+def default_vm_memory(guest_platform: str) -> int:
+    """RAM in MB of a VM for which nobody asked for a size."""
+    return WINDOWS_VM_MEMORY_MB if 'windows' in guest_platform.lower() else LINUX_VM_MEMORY_MB
+
+
 def _vm_memory(requested: int | None, settings, guest_platform: str | None) -> tuple[int | None, str]:
     """RAM in MB and where it comes from; None keeps what the config has."""
     if requested is not None:
@@ -65,6 +70,4 @@ def _vm_memory(requested: int | None, settings, guest_platform: str | None) -> t
         return recorded, 'playbook settings.vm_memory'
     if guest_platform is None:
         return None, ''
-    if 'windows' in guest_platform.lower():
-        return WINDOWS_VM_MEMORY_MB, 'Windows default'
-    return LINUX_VM_MEMORY_MB, 'Linux default'
+    return default_vm_memory(guest_platform), f'{guest_platform} default'

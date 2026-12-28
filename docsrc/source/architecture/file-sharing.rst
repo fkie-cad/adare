@@ -85,8 +85,7 @@ directory to the guest at ``//10.0.2.4/qemu``.
 .. note::
 
    The fallback to QGA is logged as a **warning** and relabels the progress
-   stage. It is a large performance regression (QGA transfers file-by-file
-   through the guest agent), so it should never pass unnoticed. If you see it,
+   stage, because large shared folders take much longer that way. If you see it,
    the two causes worth checking first are a guest image without
    ``cifs-utils``/``mount.cifs``, and a guest with no IPv4 route to
    ``10.0.2.4`` -- see :ref:`guest-network-repair`.
@@ -181,8 +180,7 @@ QGA (final fallback)
 
 ``QGAStrategy`` -- transfers files through QEMU Guest Agent
 ``guest-file-*`` operations. This is the fallback on macOS when neither
-``virtiofsd`` nor Samba is available. It is the slowest strategy because
-every file is serialised and sent individually over the QGA channel.
+``virtiofsd`` nor Samba is available. Every file is serialised and sent over the QGA channel.
 
 - **Setup**: builds a file manifest and disables VirtioFS config. The actual
   upload is deferred because QGA requires a running VM.
@@ -190,32 +188,14 @@ every file is serialised and sent individually over the QGA channel.
   operations.
 - **Retrieval**: downloads artifacts via QGA before VM shutdown.
 
-.. warning::
+.. note::
 
-   **Known limitation: QGA-via-libvirt is not a dependable bulk transport for the
-   aarch64 Ubuntu/Kubuntu desktop guests.** Partway through an upload the agent
-   stops answering even libvirt's 5-second ``guest-sync``
-   (``Guest agent is not responding: guest agent didn't respond to synchronization
-   within '5' seconds``), after which every ``guest-file-write`` trips
-   ``QGA_FILE_OP_TIMEOUT``. It fails on the ~2 MB tar first, then again on the
-   61,828-byte ``adarevm`` wheel that the per-file fallback retries — which is the
-   ``Failed to upload adarevm-*.whl`` error seen in ``adare env verify``.
-
-   The usual suspects have been measured out:
-
-   - **not throughput** — the identical 61,828-byte ``guest-file-write`` completes
-     in about **1 ms (45-53 MB/s)** on three of the same disks when written
-     straight to the QGA unix socket rather than through libvirt;
-   - **not the timeout** — the agent is unresponsive to a *5 s* sync, so a larger
-     ``QGA_FILE_OP_TIMEOUT`` changes nothing;
-   - **not the chunk size** — tested at both 16 KB (~22 KB base64) and 64 KB
-     (~85 KB); both wedge at the same point.
-
-   The root cause inside qemu-ga/libvirt has **not** been identified. The practical
-   consequence is that guests must be kept *off* this path: make sure the image has
-   ``cifs-utils``/``mount.cifs`` so the SMB strategy is used (~1 s for the same
-   payload). The autoinstall templates now install it; images built before that
-   change need a rebuild or an ``env extend``.
+   **On a macOS host a message to the guest agent must stay below 8 KB.** libvirt writes it to a
+   UNIX socket, and macOS gives such a socket 8192 bytes (``net.local.stream.sendspace``). libvirt never
+   sends the rest of a longer message: the command times out, and the agent does not answer for some
+   seconds. Measured on a Windows 11 ARM guest: 8187 bytes work, 8218 hang. ADARE therefore writes files in
+   small pieces there and puts PowerShell scripts that are too long into the guest as a file first
+   (``adare.hypervisor.qemu.agent_messages``). Linux hosts have larger buffers and are not limited.
 
 
 Strategy Selection

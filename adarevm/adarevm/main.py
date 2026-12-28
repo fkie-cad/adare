@@ -106,10 +106,11 @@ def load_config(run_dir: str) -> dict:
         return {}
 
     try:
-        with open(config_path) as f:
+        # -sig: PowerShell may have put a byte-order mark first
+        with open(config_path, encoding='utf-8-sig') as f:
             return json.load(f)
-    except Exception as e:
-        log.warning(f"Failed to load config from {config_path}: {e}")
+    except (OSError, ValueError) as e:
+        log.error(f"Failed to load config from {config_path}: {e}")
         return {}
 
 

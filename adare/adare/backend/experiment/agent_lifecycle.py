@@ -101,6 +101,7 @@ async def _run_command_with_retry(
     stop_event: threading.Event,
     *,
     admin: bool = False,
+    run_as_user: bool = False,
     max_retries: int = 8,
     initial_delay: float = 1.0,
     label: str = "command",
@@ -132,6 +133,7 @@ async def _run_command_with_retry(
                 command,
                 stop_event=stop_event,
                 admin=admin,
+                run_as_user=run_as_user,
             )
 
             if result.returncode == 0:
@@ -185,6 +187,19 @@ async def _run_command_with_retry(
 
     # Should not be reachable, but satisfies the type checker
     raise VMSetupError(log, vm.vm_name, command, -1, "", "Unexpected retry loop exit")  # pragma: no cover
+
+
+async def _run_in_console_session(vm, command: str, stop_event: threading.Event, what: str) -> None:
+    """Run a display setting on the desktop of a Windows guest. The guest is busy after its boot, so try again.
+
+    A failure does not end the run, but the screen then differs from other runs.
+    """
+    from adare.backend.experiment.exceptions import VMSetupError
+
+    try:
+        await _run_command_with_retry(vm, command, stop_event, admin=True, run_as_user=True, max_retries=5, label=what)
+    except (VMSetupError, OSError, RuntimeError) as e:
+        log.warning(f'{what} failed, the screen of this run may differ from other runs: {e}')
 
 
 # ---------------------------------------------------------------------------
@@ -414,12 +429,7 @@ async def install_and_run_adare_vm(context, stop_event: threading.Event, force_i
         # Must run as the logged-in (console) user: monitor DPMS is governed by
         # THAT session's active power scheme, not SYSTEM's. Run before the idle
         # agent-install window so the display never blanks in the first place.
-        await vm.run_command(
-            powercfg,
-            stop_event=stop_event,
-            admin=True,
-            run_as_user=True,
-        )
+        await _run_in_console_session(vm, powercfg, stop_event, 'Keeping the guest screen on')
 
     # Guest display resolution (Windows-aarch64). The virtio-gpu EDID advertised at
     # boot (libvirt_xml_builder emits virtio-gpu-pci edid=on,xres/yres) is NOT honoured
@@ -435,21 +445,9 @@ async def install_and_run_adare_vm(context, stop_event: threading.Event, force_i
         rx = getattr(context.vm.config, 'resolution_x', 1920)
         ry = getattr(context.vm.config, 'resolution_y', 1080)
         log.info(f"Setting guest display resolution to {rx}x{ry} (console-session ChangeDisplaySettings)")
-        try:
-            result = await vm.run_command(
-                _build_windows_set_resolution_command(rx, ry),
-                stop_event=stop_event,
-                admin=True,
-                run_as_user=True,
-            )
-            if result.returncode != 0:
-                log.warning(
-                    "Set-resolution command returned %s (non-fatal): %s",
-                    result.returncode,
-                    result.stderr,
-                )
-        except (OSError, TimeoutError, RuntimeError) as e:
-            log.warning(f"Failed to set guest resolution (non-fatal): {e}")
+        await _run_in_console_session(
+            vm, _build_windows_set_resolution_command(rx, ry), stop_event, f'Setting the resolution to {rx}x{ry}'
+        )
 
     # Linux (QEMU) counterpart to the Windows keep-awake above. The Ubuntu envs
     # bake idle-delay=0 + screensaver-off (autoinstall_ubuntu_rolling.yaml), but NOT

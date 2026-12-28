@@ -11,6 +11,7 @@ from pathlib import Path
 
 from adare.backend.devmode.vm_state_checker import vm_running_state
 from adare.backend.experiment.exceptions import ExperimentException
+from adare.backend.experiment.run_options import LINUX_VM_MEMORY_MB, default_vm_memory
 from adare.backend.experiment.runctx import ExperimentConfig, ExperimentRunCtx
 from adare.backend.experiment.stagectxmanager import StageCtxManager
 from adare.backend.experiment.vm_lifecycle_manager import VMLifecycleManager
@@ -108,7 +109,7 @@ class DevModeLifecycleMixin:
             )
 
             # Memory precedence: CLI/session override > playbook settings.vm_memory
-            # > 4096 default. settings.vm_memory lets a recorded playbook boot at
+            # > default of the guest's platform. settings.vm_memory lets a recorded playbook boot at
             # the RAM a prior run found working (only affects a fresh cold boot).
             resolved_memory = self.vm_memory
             if resolved_memory is None and self.experiment_name:
@@ -126,7 +127,7 @@ class DevModeLifecycleMixin:
                 runlog=True,  # Enable logging
                 disable_printing=True,  # No CLI output in dev mode
                 gui_mode_override=self.gui_mode,  # Pass GUI mode override
-                vm_memory=resolved_memory or 4096,  # VM RAM (default: 4096)
+                vm_memory=resolved_memory or LINUX_VM_MEMORY_MB,  # without a choice: set below by platform
                 vm_cpus=self.vm_cpus or 4,  # VM CPUs (default: 4)
                 shared_directories=self.shared_directories,
                 dev_mode=True,  # Dev mode session = force dev mode flag
@@ -158,6 +159,8 @@ class DevModeLifecycleMixin:
                 else:
                     # 3. Manual setup for bare session (no experiment)
                     self._setup_bare_session()
+                if resolved_memory is None and self.experiment_ctx.guest_platform:
+                    config.vm_memory = default_vm_memory(self.experiment_ctx.guest_platform)
 
                 # 4. Prepare run directory
                 # For bare sessions (no experiment), permanently use "_dev_session" as experiment name

@@ -13,6 +13,7 @@ from pathlib import Path
 from adare.backend.devmode.session import DevModeSession, DevModeSnapshot
 from adare.backend.experiment.directory import ExperimentDirectory, ExperimentRunDirectory
 from adare.backend.experiment.playbook_controller import PlaybookController
+from adare.backend.experiment.run_options import default_vm_memory
 from adare.backend.experiment.runctx import ExperimentConfig, ExperimentRunCtx
 from adare.backend.experiment.vm_lifecycle_manager import VMLifecycleManager
 from adare.backend.project.directory import ProjectDirectory
@@ -88,6 +89,8 @@ async def restore_infrastructure_context(
 
             session.experiment_ctx.environment_ulid = environment_ulid
             session.experiment_ctx.guest_platform = environment_database.get_environment_os(environment_ulid)
+            if session.vm_memory is None and session.experiment_ctx.guest_platform:
+                config.vm_memory = default_vm_memory(session.experiment_ctx.guest_platform)
             session.experiment_ctx.hypervisor_type = environment_database.get_environment_hypervisor(environment_ulid)
             session.experiment_ctx.environment_file = environment_database.get_environment_path_by_project_and_name(
                 config.project_path, config.environment_name

@@ -141,6 +141,19 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   used by login and downloads, is now declared.
 
 ### Fixed
+- Windows guests on ARM no longer crash while they boot. The memory balloon device caused it, and nothing used it. The
+  crash left a black screen, so a start took up to three attempts and several minutes. A Windows start now has the
+  same 180 seconds as Linux: on a busy host, ADARE gave up a healthy one after 90.
+- macOS hosts: a message of more than 8 KB to the guest agent hung the agent for seconds. Windows guests never got
+  their screen resolution (they stayed at 1024x768), and copying files through the agent got stuck. Files are now sent
+  in smaller pieces, long PowerShell commands as a file.
+- Windows guests: a failed installation of the agent's dependencies is reported. The second `pip` step hid it, and the run
+  ended with "No module named 'websockets'". On Windows ARM with Python 3.11 PyYAML is built without a compiler.
+- Windows guests on a macOS or Linux host without virtiofs ran the agent without its settings, also without its access
+  token: `config.json` was written again and began with a byte-order mark. That copy also lost the local tool paths, so
+  shared `.exe` tools could not start.
+- Screen settings of a Windows guest are tried again while the guest is busy, and a failure is logged.
+- `dev` sessions give a Windows VM 8 GB of memory, as documented and as in a run. They used 4 GB.
 - `dev record` and `dev agent` could not replay their playbook after restoring the VM ("WebSocket client is not
   connected"): the replay used the connection from before the checkpoint.
 - `ClosestToStrategy` with a position ignored `max_distance` and clicked the nearest look-alike, however far away.

@@ -455,6 +455,14 @@ class TestDomainXMLBuilderDevices:
         assert memballoon is not None
         assert memballoon.get('model') == 'virtio'
 
+    @pytest.mark.parametrize(('guest_os', 'model'), [('windows11', 'none'), ('ubuntu2404', 'virtio')])
+    def test_no_memballoon_for_windows_on_arm(self, guest_os, model):
+        """Windows 11 ARM crashed in most boots with it, on a black screen without a restart."""
+        builder = DomainXMLBuilder(MockVMConfig(guest_os=guest_os, architecture='aarch64', machine='virt'))
+        builder._devices = ET.Element('devices')
+        builder._add_memballoon()
+        assert [element.get('model') for element in builder._devices.iter('memballoon')] == [model]
+
     @patch('adare.hypervisor.qemu.libvirt_xml_builder.shutil.which', return_value='/usr/bin/qemu-system-x86_64')
     @patch('adare.hypervisor.qemu.libvirt_xml_builder.platform.system', return_value='Linux')
     def test_pc_has_pci_root_controller(self, mock_platform, mock_which):

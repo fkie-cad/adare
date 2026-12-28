@@ -259,11 +259,12 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
 
         Windows cold boot off a hard-killed image hangs ~independently ~45% of the
         time; retrying converts that to ~0.45**n (3 → ~9%, 4 → ~4%).
+        On ARM that hang was a crash caused by the memory balloon (see
+        ``DomainXMLBuilder._add_memballoon``); other causes were never looked for.
 
         Lowering it is warned about, loudly, because it is purely a debugging
         affordance and nothing in ADARE sets it: a Windows sweep is only usable
-        *because* of the retry, and setting this to 1 removes both the retry and the
-        escalated budget (attempt 1 keeps the deliberately short 90s). The run then
+        *because* of the retry, and setting this to 1 removes the retry. The run then
         fails on the first hung boot and reports a guest-agent timeout — a real hang,
         but one the operator had switched off the mitigation for.
         """
@@ -297,38 +298,21 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
     # dead-wait indefinitely on the last attempt.
     _READY_TIMEOUT_CAP = 600
 
-    # First-attempt readiness budgets, per guest platform. Windows keeps the
-    # short fail-fast budget the retry loop was built around; Linux gets a
-    # budget above its slowest observed healthy boot (see below).
-    _READY_TIMEOUT_DEFAULT = 90
-    _READY_TIMEOUT_LINUX = 180
+    # First-attempt readiness budget. Windows had 90 s, because it often hung while it booted. The cause on ARM
+    # was the memory balloon; on a busy host a healthy Windows takes longer than 90 s, and was started again.
+    _READY_TIMEOUT_DEFAULT = 180
 
     @classmethod
-    def _ready_timeout(cls, guest_platform: str | None = None) -> int:
-        """First-attempt guest-agent readiness budget, in seconds.
+    def _ready_timeout(cls) -> int:
+        """First-attempt guest-agent readiness budget, in seconds (``ADARE_VM_READY_TIMEOUT`` wins when set).
 
-        ``ADARE_VM_READY_TIMEOUT`` wins outright when set. Otherwise the budget
-        is platform-dependent, because the two platforms fail differently:
-
-        - **Windows (90s, unchanged).** A hung cold boot never reaches QGA at
-          all, so a short first attempt is a feature: it is abandoned fast and
-          retried as an independent cold boot rather than dead-waiting.
-        - **Linux (180s).** Linux guests do not exhibit that hang, so there is
-          nothing for a short budget to catch — it only mis-fires. Healthy
-          Ubuntu 24.04 images reach QGA at 107-129s (a slow in-guest unit, not
-          host load; 25.10 does it in ~10s), which a 90s budget kills mid-boot.
-          Every such run then paid a doomed 90s attempt *plus* a full teardown +
-          overlay recreate before succeeding on attempt 2. 180s clears the
-          observed range, so attempt 1 succeeds and the retry path stays a
-          last-resort net for a genuinely dead guest.
-
-        Later attempts *extend* this — see ``_ready_timeout_for_attempt``.
+        Healthy Ubuntu 24.04 images reach the agent at 107-129s (a slow in-guest unit, not host load; 25.10 does it
+        in ~10s). Later attempts *extend* the budget, see ``_ready_timeout_for_attempt``.
         """
-        default = cls._READY_TIMEOUT_LINUX if guest_platform == 'linux' else cls._READY_TIMEOUT_DEFAULT
         try:
-            return max(30, int(os.environ.get('ADARE_VM_READY_TIMEOUT', str(default))))
+            return max(30, int(os.environ.get('ADARE_VM_READY_TIMEOUT', str(cls._READY_TIMEOUT_DEFAULT))))
         except ValueError:
-            return default
+            return cls._READY_TIMEOUT_DEFAULT
 
     # A Linux guest whose screen has been still this long when a boot attempt
     # runs out has finished booting: its agent is missing, not late. Healthy
@@ -352,7 +336,7 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
         return Path(tempfile.gettempdir()) / name
 
     @classmethod
-    def _ready_timeout_for_attempt(cls, attempt: int, guest_platform: str | None = None) -> int:
+    def _ready_timeout_for_attempt(cls, attempt: int) -> int:
         """Readiness budget for boot attempt ``attempt`` (1-based), doubling each time.
 
         Retries used to reuse one flat budget, but each retry *cold-boots afresh*
@@ -360,12 +344,9 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
         one long boot: a guest that genuinely needs 164s could never pass, no
         matter how many attempts it got.
 
-        Doubling keeps the fast-fail property that motivated the short Windows
-        default — attempt 1 still abandons a hung Windows guest in 90s (then
-        180s / 360s) — while a Linux guest starts from a budget that already
-        covers a healthy slow boot (180s / 360s / 600s, capped).
+        Doubling gives a slow guest a real chance later on: 180s / 360s / 600s (capped).
         """
-        budget = cls._ready_timeout(guest_platform) * (2 ** (attempt - 1))
+        budget = cls._ready_timeout() * (2 ** (attempt - 1))
         return min(budget, cls._READY_TIMEOUT_CAP)
 
     async def _reset_vm_for_boot_retry(self, context, rerun_file_transfer: bool = True):
@@ -422,7 +403,7 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
         Cold boot of a heavy Windows image off a hard-killed base hangs
         (guest agent never appears) ~independently ~45% of the time. To make
         an unattended sweep reliable, Stage 1 (start) + Stage 2 (guest-agent
-        readiness) are wrapped in a bounded retry loop with a SHORT per-attempt
+        readiness) are wrapped in a bounded retry loop with a per-attempt
         readiness budget: a real success lands well within it, a hang is
         abandoned fast, and each retry is torn down to an independent cold boot
         (see ``_reset_vm_for_boot_retry``) instead of rebooting the same
@@ -445,9 +426,7 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
 
         max_attempts = self._boot_attempts()
         # Budget escalates per attempt; total is what a full exhaustion costs.
-        attempt_budgets = [
-            self._ready_timeout_for_attempt(a, context.guest_platform) for a in range(1, max_attempts + 1)
-        ]
+        attempt_budgets = [self._ready_timeout_for_attempt(a) for a in range(1, max_attempts + 1)]
 
         playbook_settings = (
             context.playbook.settings if context.playbook and hasattr(context.playbook, 'settings') else None

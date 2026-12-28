@@ -26,6 +26,7 @@ from pathlib import Path
 from adare.helperfunctions.backoff import backoff_delays
 from adare.hypervisor.base.mixins.commands import AbstractCommandMixin
 from adare.hypervisor.exceptions import HypervisorException
+from adare.hypervisor.qemu.agent_messages import shorten_powershell, too_long
 from adare.hypervisor.qemu.libvirt_stderr_redirect import LibvirtStderrRedirect, get_experiment_log_file
 from adare.hypervisor.qemu.powershell import AGENT_STDOUT_LOG, ps_quote, run_as_user_script
 
@@ -793,7 +794,7 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
             qga_cmd = {"execute": "guest-exec", "arguments": qga_args}
 
             # Send command via libvirt API (not direct socket access)
-            qga_response = await self._send_qga_command_via_libvirt(qga_cmd)
+            qga_response = await self._send_qga_command_via_libvirt(await shorten_powershell(self, qga_cmd))
 
             if 'error' in qga_response:
                 error_msg = qga_response['error'].get('desc', 'Unknown error')
@@ -857,6 +858,9 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
         except OSError as e:
             log.error(f"OS error executing guest command '{loggable_command(command)}': {e}")
             return -1, "", f"OS error: {e}"
+        except HypervisorException as e:
+            log.error(f"The script of '{loggable_command(command)}' could not be put into the guest: {e}")
+            return -1, "", str(e)
 
     async def _send_qga_command_via_libvirt(self, command: dict, timeout: int = 5) -> dict:
         """
@@ -881,6 +885,9 @@ class CommandExecutionMixin(AbstractCommandMixin, _Host):
                 # Send command via libvirt API
                 cmd_json = json.dumps(command)
                 execute_name = command.get('execute', 'unknown')
+                if too_long(cmd_json):  # sent, it would hang the guest agent
+                    log.error(f"{execute_name}: {len(cmd_json)} bytes are too much for one guest agent message")
+                    return {"error": {"desc": f"Message too long for the guest agent ({len(cmd_json)} bytes)"}}
                 if execute_name == 'guest-exec':
                     args = command.get('arguments', {})
                     path = args.get('path', '')

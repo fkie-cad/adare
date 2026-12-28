@@ -434,7 +434,8 @@ class SMBStrategy(FileTransferStrategy):
             '  $localPaths = @("C:\\adare_local\\project_shared\\tools", '
             '                  "C:\\adare_local\\shared\\tools"); '
             '  $cfg.tools_paths = $localPaths + @($cfg.tools_paths); '
-            '  $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath '
+            # not Set-Content: it can put a byte-order mark first, and the agent then reads no setting at all
+            '  [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 10)) '
             '}'
         )
         await context.vm.run_command(

@@ -71,3 +71,11 @@ async def test_start_passes_retry_flag_to_teardown(monkeypatch):
         await strategy.start_and_initialize_vm(ctx, rerun_file_transfer_on_retry=False)
 
     assert resets == [False]
+
+
+def test_a_slow_healthy_boot_gets_three_minutes_and_then_more(monkeypatch):
+    """A Windows start got 90 s: on a busy host it was given up while it still booted."""
+    monkeypatch.delenv('ADARE_VM_READY_TIMEOUT', raising=False)
+    assert [QEMULifecycleStrategy._ready_timeout_for_attempt(attempt) for attempt in (1, 2, 3)] == [180, 360, 600]
+    monkeypatch.setenv('ADARE_VM_READY_TIMEOUT', '60')
+    assert QEMULifecycleStrategy._ready_timeout_for_attempt(1) == 60

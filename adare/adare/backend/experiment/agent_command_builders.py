@@ -14,7 +14,6 @@ For QEMU hypervisor:
 # external imports
 import json
 import logging
-import os
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -23,18 +22,17 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
+# PowerShell: ``;`` goes on after an error, and the exit code is that of the last command
+_STOP_IF_FAILED = 'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+# PyYAML has no wheel for Python 3.11 on Windows ARM. Without its optional C part it builds with no compiler.
+_NO_COMPILER = "$env:PYYAML_FORCE_LIBYAML = '0'"
 
-def _use_shared_folder_mode() -> bool:
-    """Check if shared folder mode (virtio-fs) is actually available.
 
-    Must match the logic in file_transfer/__init__.py:detect_file_transfer_mode().
-    """
-    import shutil
-
-    libguestfs_env = os.environ.get('QEMU_LIBGUESTFS', '').lower()
-    if libguestfs_env in ('true', '1', 'yes'):
-        return False
-    return bool(shutil.which('virtiofsd'))
+def _windows_install(pip_install: str, wheels: str) -> str:
+    """PowerShell for both passes: what the wheels need, then the wheels themselves."""
+    return (
+        f'{_NO_COMPILER}; {pip_install} {wheels}; {_STOP_IF_FAILED}; {pip_install} --force-reinstall --no-deps {wheels}'
+    )
 
 
 @dataclass
@@ -105,44 +103,12 @@ class AgentCommandBuilder(ABC):
         pass
 
     def _build_config_file_payload(self) -> str:
-        """Build JSON content for config.json.
-
-        Path selection for QEMU:
-        - virtio-fs mode (default): Windows uses Z:\\ (virtio-fs mount point)
-        - libguestfs mode: Windows uses C:\\adare (files copied to disk)
-        - VirtualBox: Uses C:\\adare (shared folder mount point)
-        - Linux: Always uses /adare
-        """
-        if isinstance(self, WindowsAgentCommandBuilder):
-            # QEMU: Always uses C:\adare (mounted via virtiofs.exe or copied via guestfish)
-            if self.hypervisor_type == 'qemu':
-                project_tools = r'C:/adare/project_shared/tools'
-                experiment_tools = r'C:/adare/shared/tools'
-                project_data = r'C:/adare/project_shared/data'
-                experiment_data = r'C:/adare/shared/data'
-                log_path = r'C:/adare/run/logs/adarevm.log'
-            else:
-                # VirtualBox - use C:\adare (via Z: mount) or similar logic if needed,
-                # but for simplicity we keep it consistent where possible.
-                # Note: VirtualBox usually mounts to Z: then we might want C:\adare mapped?
-                # Actually legacy logic for VBox used C:\adare as well in config.
-                project_tools = r'C:/adare/project_shared/tools'
-                experiment_tools = r'C:/adare/shared/tools'
-                project_data = r'C:/adare/project_shared/data'
-                experiment_data = r'C:/adare/shared/data'
-                log_path = r'C:/adare/run/logs/adarevm.log'
-        else:
-            # Linux always uses /adare
-            project_tools = '/adare/project_shared/tools'
-            experiment_tools = '/adare/shared/tools'
-            project_data = '/adare/project_shared/data'
-            experiment_data = '/adare/shared/data'
-            log_path = '/adare/run/logs/adarevm.log'
-
+        """The agent's config.json for a VirtualBox guest (QEMU guests get it with their files)."""
+        base = 'C:/adare' if isinstance(self, WindowsAgentCommandBuilder) else '/adare'
         config = {
-            "tools_paths": [project_tools, experiment_tools],
-            "data_paths": [project_data, experiment_data],
-            "logfile": log_path,
+            "tools_paths": [f'{base}/project_shared/tools', f'{base}/shared/tools'],
+            "data_paths": [f'{base}/project_shared/data', f'{base}/shared/data'],
+            "logfile": f'{base}/run/logs/adarevm.log',
             "installation_mode": self.installation_mode,
         }
         if self.agent_token:
@@ -225,9 +191,8 @@ class WindowsAgentCommandBuilder(AgentCommandBuilder):
             )
 
         # Write config.json to run directory (User-level, no admin needed)
-        # SKIP for QEMU virtio-fs mode: Host already writes this file to the shared directory
-        # We only need to write it for VirtualBox or QEMU libguestfs mode
-        if not (self.hypervisor_type == 'qemu' and _use_shared_folder_mode()):
+        # Not for QEMU: every file transfer strategy brings this file, and the SMB one adds local tool paths to it
+        if self.hypervisor_type != 'qemu':
             # We use a single-quoted string for content to avoid shell expansion issues
             # JSON content itself uses double quotes
             config_content = self._build_config_file_payload()
@@ -235,10 +200,10 @@ class WindowsAgentCommandBuilder(AgentCommandBuilder):
             config_content_safe = config_content.replace("'", "''")
 
             # Ensure directory exists and write file
-            # Using PowerShell to write file with UTF8 encoding
+            # (not Set-Content -Encoding UTF8: it puts a byte-order mark first)
             commands.append(
                 SetupCommand(
-                    command=f"New-Item -ItemType Directory -Force -Path '{base_path}\\run' | Out-Null; Set-Content -Path '{base_path}\\run\\config.json' -Value '{config_content_safe}' -Encoding UTF8",
+                    command=f"New-Item -ItemType Directory -Force -Path '{base_path}\\run' | Out-Null; [IO.File]::WriteAllText('{base_path}\\run\\config.json', '{config_content_safe}')",
                     requires_admin=False,
                 )
             )
@@ -312,7 +277,7 @@ class WindowsAgentCommandBuilder(AgentCommandBuilder):
             # --no-deps so the forced reinstall touches only the two local wheels.
             conda_pip = r'C:\Users\adare\.miniforge3\Scripts\conda.exe run -n pyadare pip install'
             wheel_glob = rf'@(Get-ChildItem {wheels_path} | Select-Object -ExpandProperty FullName)'
-            return f'{conda_pip} {wheel_glob}; {conda_pip} --force-reinstall --no-deps {wheel_glob}'
+            return _windows_install(conda_pip, wheel_glob)
         # Editable install from shared folder source
         return rf'cd {adarelib_path}; C:\Users\adare\.miniforge3\Scripts\conda.exe run -n pyadare pip install .; cd {adarevm_path}; C:\Users\adare\.miniforge3\Scripts\conda.exe run -n pyadare pip install .'
 
@@ -339,7 +304,7 @@ class WindowsAgentCommandBuilder(AgentCommandBuilder):
             # missing; pass 2 forces only the two local wheels via --no-deps.
             pip_install = f'{python_cmd} -m pip install'
             wheel_glob = rf'@(Get-ChildItem {wheels_path} | Select-Object -ExpandProperty FullName)'
-            return f'{pip_install} {wheel_glob}; {pip_install} --force-reinstall --no-deps {wheel_glob}'
+            return _windows_install(pip_install, wheel_glob)
         # Editable install via uv
         return rf'cd {adarevm_path}; uv sync'
 
@@ -443,9 +408,8 @@ class LinuxAgentCommandBuilder(AgentCommandBuilder):
             ),
         ]
 
-        # Write config.json to run directory
-        # SKIP for QEMU virtio-fs mode: Host already writes this file to the shared directory
-        if not (self.hypervisor_type == 'qemu' and _use_shared_folder_mode()):
+        # Write config.json to run directory (QEMU guests get it with their files)
+        if self.hypervisor_type != 'qemu':
             commands.append(
                 SetupCommand(
                     command=f"mkdir -p /adare/run && echo '{self._build_config_file_payload()}' > /adare/run/config.json",

@@ -674,13 +674,12 @@ class DomainXMLBuilder:
             ET.SubElement(self._devices, 'input', type='keyboard', bus='ps2')
 
     def _add_memballoon(self) -> None:
-        """Add virtio memory balloon device."""
+        """Add virtio memory balloon device, except for Windows on ARM: it crashes there in most boots."""
+        if self._is_virt and self._is_windows:
+            ET.SubElement(self._devices, 'memballoon', model='none')  # without the element libvirt adds one
+            return
         memballoon = ET.SubElement(self._devices, 'memballoon', model='virtio')
-        if self._is_virt:
-            pass
-        elif self._is_q35:
-            ET.SubElement(memballoon, 'address', **self._pci.address_for('memballoon'))
-        else:
+        if not self._is_virt:
             ET.SubElement(memballoon, 'address', **self._pci.address_for('memballoon'))
 
     def _add_virtiofs_filesystems(self) -> None:

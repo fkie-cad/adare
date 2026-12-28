@@ -14,14 +14,19 @@ from adare.core.dto.devmode import DevSessionStartRequest
 pytestmark = pytest.mark.unit
 
 
-def _start_session(run_postsetup, install_effect=None):
+def _start_session(run_postsetup, install_effect=None, platform='linux', vm_memory=None):
     """Run DevModeSession.start() with every VM/DB step mocked; return (result, install mock)."""
     session = DevModeSession(
-        session_id='sid', project_path=Path('/nonexistent'), environment_name='env', run_postsetup=run_postsetup
+        session_id='sid',
+        project_path=Path('/nonexistent'),
+        environment_name='env',
+        run_postsetup=run_postsetup,
+        vm_memory=vm_memory,
     )
     install = AsyncMock(side_effect=install_effect)
     ctx = MagicMock()
     ctx.mcp_server = None
+    ctx.guest_platform = platform
     ctx.experiment_run_directory.path = Path('/nonexistent/run')
     run = 'adare.backend.experiment.run'
     with (
@@ -31,7 +36,7 @@ def _start_session(run_postsetup, install_effect=None):
         patch(f'{run}.step_install_and_run_websocket_server', new=AsyncMock()),
         patch(f'{run}.step_connect_websocket', new=AsyncMock()),
         patch(f'{run}.step_execute_installations', new=install),
-        patch('adare.backend.devmode.session.lifecycle.ExperimentRunCtx', return_value=ctx),
+        patch('adare.backend.devmode.session.lifecycle.ExperimentRunCtx', return_value=ctx) as context,
         patch('adare.backend.devmode.session.lifecycle.VMLifecycleManager') as manager,
         patch('adare.backend.devmode.session.lifecycle.StageCtxManager'),
         patch('adare.database.api.experiment.ExperimentApi'),
@@ -44,6 +49,7 @@ def _start_session(run_postsetup, install_effect=None):
         import asyncio
 
         result = asyncio.run(session.start())
+    ctx.used_config = context.call_args.kwargs['config']
     return result, install, ctx
 
 
@@ -67,6 +73,14 @@ def test_failing_step_fails_start_with_the_step_message():
     result, _, _ = _start_session(True, install_effect=error)
     assert not result.success
     assert "Post-setup step 'apt' (1/1) failed: exit code 100" in result.error.message
+
+
+@pytest.mark.parametrize(
+    ('platform', 'asked', 'used'), [('windows', None, 8192), ('linux', None, 4096), ('windows', 4096, 4096)]
+)
+def test_a_session_gets_as_much_memory_as_a_run(platform, asked, used):
+    _, _, ctx = _start_session(False, platform=platform, vm_memory=asked)
+    assert ctx.used_config.vm_memory == used
 
 
 def test_request_runs_postsetup_by_default():
