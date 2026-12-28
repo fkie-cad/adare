@@ -20,6 +20,7 @@ from adare.core.result import Result
 from adare.database.exceptions import DatabaseError
 from adare.exceptions import LoggedErrorException
 from adare.hypervisor.exceptions import HypervisorException
+from adare.hypervisor.qemu.file_transfer.smb_strategy import write_back_shares
 from adare.types.stages import (
     CleanupShutdownStage,
     ExperimentPreparationStage,
@@ -409,6 +410,7 @@ class DevModeLifecycleMixin:
                             log.debug("VM stopped")
                         except (HypervisorException, OSError, TimeoutError) as e:
                             log.warning(f"Failed to stop VM: {e}")
+                        write_back_shares(self.experiment_ctx.vm)
 
                     # 4. Release VM instance for reuse. A QEMU run instance stays
                     # reserved (port, overlay, checkpoints) until `dev remove`.
@@ -502,6 +504,7 @@ class DevModeLifecycleMixin:
                         except (HypervisorException, OSError, TimeoutError) as e:
                             log.warning(f"Failed to stop VM: {e}")
                             # Continue anyway - destroy will try again
+                        write_back_shares(self.experiment_ctx.vm)
 
                     # 4. Delete all checkpoints (requires VM to be stopped)
                     try:

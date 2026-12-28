@@ -34,6 +34,8 @@ log = logging.getLogger(__name__)
 SMB_GATEWAY = '10.0.2.4'
 SMB_SHARE_NAME = 'qemu'
 
+_PREFIX = 'adare_smb_'  # of the folder in the temp directory
+
 _WINDOWS_SETTLE_SECONDS = 5
 # After a snapshot restore the guest's connection to the share is dead. It is noticed after three of these
 # intervals, and until then whatever touches the share hangs: with the default of 60 s, the agent for 3 minutes.
@@ -43,14 +45,72 @@ _LINUX_MOUNT_SECONDS = 15.0  # how long a Linux guest gets until its network is 
 _MOUNT_RETRY_SECONDS = 0.5
 
 
-def _file_states(root: Path) -> dict[str, tuple[int, int]]:
-    """``{relative path: (size, mtime_ns)}`` of every regular file under ``root``."""
+# The folder of a VM holds the share and, beside it, what was copied into it and from where. Any process can
+# therefore copy the guest's files back: a dev session is stopped by another one than the one that started it.
+_SHARE = 'share'
+_STAGED = 'staged.json'
+
+
+def _file_states(root: Path) -> dict[str, list[int]]:
+    """``{relative path: [size, mtime_ns]}`` of every regular file under ``root``."""
     states = {}
     for path in root.rglob('*'):
         if path.is_file() and not path.is_symlink():
             st = path.stat()
-            states[path.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+            states[path.relative_to(root).as_posix()] = [st.st_size, st.st_mtime_ns]
     return states
+
+
+def write_back(share: str | Path | None) -> None:
+    """Copy what the guest wrote in the read-write folders of ``share`` back to where they came from.
+
+    Only files the guest created or changed since the last time are copied. The share also holds every host file
+    that existed at setup (``mcp_gui.log``, ``adare.log``, ``qemu_debug.log``, ...); the host keeps writing those
+    during the run, so copying the whole tree back would reset them to their setup-time content (and mtime) and
+    silently erase everything logged since.
+    """
+    if not share or not (note := Path(share).with_name(_STAGED)).is_file():
+        return
+    staged = json.loads(note.read_text())
+    for tag, folder in staged.items():
+        copy, host_path = Path(share) / tag, Path(folder['host_path'])
+        if not copy.exists():
+            log.debug(f"Writeback skipped for '{tag}': {copy} does not exist")
+            continue
+        states = _file_states(copy)
+        changed = [rel for rel, state in states.items() if folder['files'].get(rel) != state]
+        log.info(f"Writing back SMB share '{tag}': {len(changed)} guest-written file(s) {copy} -> {host_path}")
+        for rel in changed:
+            target = host_path / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(copy / rel, target)
+        # Directories the guest created but left empty still belong to its output.
+        for directory in copy.rglob('*'):
+            if directory.is_dir() and not directory.is_symlink():
+                (host_path / directory.relative_to(copy)).mkdir(parents=True, exist_ok=True)
+        folder['files'] = states
+    note.write_text(json.dumps(staged))
+
+
+def write_back_shares(vm: Any) -> None:
+    """:func:`write_back` for a stopped dev session. The share stays until the session is removed: it can start again."""
+    share = getattr(getattr(vm, 'config', None), 'smb_share_path', None)
+    try:
+        write_back(share)
+    except (OSError, ValueError) as e:
+        log.error(f"Files that the guest wrote could not be copied from {share}: {e}")
+
+
+def remove_share(share: str | Path | None) -> Path | None:
+    """Delete the folder of a VM (it holds the token of the agent); returns what was deleted."""
+    if not share:
+        return None
+    folder = Path(share).parent if Path(share).name == _SHARE else Path(share)
+    if not folder.name.startswith(_PREFIX) or not folder.is_dir():
+        return None
+    shutil.rmtree(folder, ignore_errors=True)
+    log.debug(f'Removed SMB directory: {folder}')
+    return folder
 
 
 async def reconnect_share(context: Any) -> None:
@@ -91,10 +151,6 @@ class SMBStrategy(FileTransferStrategy):
     def __init__(self):
         self._smb_dir: Path | None = None
         self._shares: list[dict[str, Any]] = []
-        self._writeback_dirs: dict[str, Path] = {}  # tag -> original host path (for read-write shares)
-        # tag -> file states of the staged copy right after staging (read-write shares).
-        # Writeback copies back only what the guest created or changed since then.
-        self._staged_states: dict[str, dict[str, tuple[int, int]]] = {}
 
     @property
     def setup_description(self) -> str:
@@ -142,11 +198,13 @@ class SMBStrategy(FileTransferStrategy):
         log.debug(f"Wrote config.json to {run_dir / 'config.json'}")
 
         # Create temp directory with real file copies (not symlinks)
+        self.cleanup()  # of the boot before, if it is tried again
+
         vm_name = context.vm.config.vm_name
-        smb_dir = Path(tempfile.mkdtemp(prefix=f'adare_smb_{vm_name}_'))
+        smb_dir = Path(tempfile.mkdtemp(prefix=f'{_PREFIX}{vm_name}_')) / _SHARE
         self._smb_dir = smb_dir
-        self._writeback_dirs = {}
-        self._staged_states = {}
+        smb_dir.mkdir()
+        staged = {}
 
         for i, share in enumerate(self._shares, 1):
             tag = share['tag']
@@ -167,8 +225,8 @@ class SMBStrategy(FileTransferStrategy):
             log.info(f"Finished copying share '{tag}'")
 
             if not share.get('readonly', True):
-                self._writeback_dirs[tag] = Path(host_path)
-                self._staged_states[tag] = _file_states(target_path)
+                staged[tag] = {'host_path': str(host_path), 'files': _file_states(target_path)}
+        smb_dir.with_name(_STAGED).write_text(json.dumps(staged))
 
         # Configure VM for SMB (XML builder reads this)
         context.vm.config.smb_share_path = str(smb_dir)
@@ -236,7 +294,7 @@ class SMBStrategy(FileTransferStrategy):
         log.info("Retrieving artifacts from SMB shared directory")
 
         # Copy read-write shares back to their original host directories
-        self._writeback_to_host()
+        write_back(self._smb_dir)
 
         run_dir = context.experiment_run_directory.path
         retrieved = []
@@ -279,52 +337,13 @@ class SMBStrategy(FileTransferStrategy):
     def cleanup(self) -> None:
         """Copy back any unwritten read-write shares, then remove the temp directory."""
         # Safety writeback in case retrieve_artifacts() was skipped (e.g. crash)
-        self._writeback_to_host()
-
-        if self._smb_dir and self._smb_dir.exists():
-            shutil.rmtree(self._smb_dir, ignore_errors=True)
-            log.debug(f"Cleaned up SMB directory: {self._smb_dir}")
-            self._smb_dir = None
+        write_back(self._smb_dir)
+        remove_share(self._smb_dir)
+        self._smb_dir = None
 
     # ---------------------------------------------------------------
     # Private helpers
     # ---------------------------------------------------------------
-
-    def _writeback_to_host(self) -> None:
-        """Copy what the guest wrote in read-write shares back to their original host paths.
-
-        Only files the guest created or changed since staging are copied. The staged
-        copy also holds every host file that existed at setup (``mcp_gui.log``,
-        ``adare.log``, ``qemu_debug.log``, ...); the host keeps writing those during the
-        run, so copying the whole tree back would reset them to their setup-time
-        content (and mtime) and silently erase everything logged since.
-
-        Clears ``_writeback_dirs`` after copying so that repeated calls
-        (e.g. retrieve_artifacts then cleanup) are idempotent.
-        """
-        if not self._writeback_dirs or not self._smb_dir:
-            return
-
-        for tag, host_path in list(self._writeback_dirs.items()):
-            smb_copy = self._smb_dir / tag
-            if not smb_copy.exists():
-                log.debug(f"Writeback skipped for '{tag}': {smb_copy} does not exist")
-                continue
-            staged = self._staged_states.get(tag, {})
-            changed = [rel for rel, state in _file_states(smb_copy).items() if staged.get(rel) != state]
-            log.info(f"Writing back SMB share '{tag}': {len(changed)} guest-written file(s) {smb_copy} -> {host_path}")
-            for rel in changed:
-                target = host_path / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(smb_copy / rel, target)
-            # Directories the guest created but left empty still belong to its output.
-            for directory in smb_copy.rglob('*'):
-                if directory.is_dir() and not directory.is_symlink():
-                    (host_path / directory.relative_to(smb_copy)).mkdir(parents=True, exist_ok=True)
-
-        self._writeback_dirs.clear()
-        self._staged_states.clear()
-
     async def _mount_smb_linux(self, context: Any) -> None:
         """Mount QEMU SLIRP SMB share on Linux guest."""
         log.info("Mounting SMB share on Linux guest")

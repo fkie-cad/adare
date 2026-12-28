@@ -147,6 +147,10 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   used by login and downloads, is now declared.
 
 ### Fixed
+- The guest's clock is set right after boot if it is off by more than two seconds. Windows guests on a host outside UTC
+  ran hours ahead, so their timestamps were wrong. New Windows images read the hardware clock as UTC.
+- SMB shares: the folder ADARE shares with a guest, with the agent's access token in it, stayed in the host's temporary
+  directory after a `dev` session. It is removed with the session, and files the guest wrote are copied back on every stop.
 - Windows guests on ARM no longer crash while they boot. The memory balloon device caused it, and nothing used it. The
   crash left a black screen, so a start took up to three attempts and several minutes. A Windows start now has the
   same 180 seconds as Linux: on a busy host, ADARE gave up a healthy one after 90.

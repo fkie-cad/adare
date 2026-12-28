@@ -252,6 +252,15 @@ def remove_pooled_disk_files(instance_name: str) -> list[Path]:
     return removed
 
 
+def _smb_share(instance_name: str) -> Any:
+    """The folder shared with the guest, which only the VM's config knows."""
+    try:
+        config = json.loads((get_qemu_vm_config_dir() / f'{instance_name}.json').read_text())
+    except (OSError, ValueError):
+        return None
+    return config.get('smb_share_path')
+
+
 def remove_run_files(instance_name: str) -> list[Path]:
     """Delete every file a run created: overlays (+ checkpoint dirs), UEFI vars, config, sockets, vTPM copy.
 
@@ -261,7 +270,11 @@ def remove_run_files(instance_name: str) -> list[Path]:
     Returns:
         The paths that were removed.
     """
+    from adare.hypervisor.qemu.file_transfer.smb_strategy import remove_share
+
     removed: list[Path] = []
+    if share := remove_share(_smb_share(instance_name)):
+        removed.append(share)
     domain_uuid = run_domain_uuid(instance_name)
     disk_dir = get_qemu_disk_dir()
     runtime_dir = get_qemu_runtime_dir()

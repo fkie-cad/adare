@@ -121,6 +121,18 @@ class TestRemoveRunFiles:
         assert [p.name for p in run.iterdir()] == [f'{other}.qmp']
         assert [p.name for p in tpm_root.iterdir()] == ['uuid-other']
 
+    def test_removes_the_share_folder_with_the_agent_token(self, qemu_state):
+        root = qemu_state / 'adare_smb_win_run_AAAAAAAA_x'
+        (root / 'share' / 'run').mkdir(parents=True)
+        (root / 'share' / 'run' / 'config.json').write_text('{}')
+        (root / 'staged.json').write_text('{}')
+        config = {'uuid': 'uuid-mine', 'smb_share_path': str(root / 'share')}
+        (qemu_state / 'vms' / 'win_run_AAAAAAAA.json').write_text(json.dumps(config))
+
+        run_resources.remove_run_files('win_run_AAAAAAAA')
+
+        assert not root.exists()
+
 
 class TestRemovePooledDiskFiles:
     def test_removes_the_instance_disk_copy_but_not_the_template_or_others(self, qemu_state):

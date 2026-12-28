@@ -75,7 +75,19 @@ def _render_autounattend(template_name: str, architecture: str = 'x86_64', setup
     search_paths = [str(VM_TEMPLATES_DIR), str(TEMPLATES_DIR)]
     env = Environment(loader=FileSystemLoader(search_paths), keep_trailing_newline=True)
     template = env.get_template(template_name)
-    return template.render(**template_vars)
+    return _with_utc_hardware_clock(template.render(**template_vars))
+
+
+def _with_utc_hardware_clock(xml: str) -> str:
+    """Let Windows read QEMU's hardware clock as UTC. It would take it for local time and be hours off.
+
+    Not a step of the templates: their checksum is part of the identity of an environment, so each existing one
+    would be installed again. Those get their clock set after each boot (see guest_clock.py).
+    """
+    key = r'"HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation"'
+    shutdown = '<CommandLine>shutdown /s'
+    command = f'<CommandLine>cmd /c reg add {key} /v RealTimeIsUniversal /t REG_DWORD /d 1 /f &amp; shutdown /s'
+    return xml.replace(shutdown, command)
 
 
 class WindowsVMCreationError(VMCreationError):

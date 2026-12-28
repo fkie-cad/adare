@@ -11,6 +11,9 @@ guest clock to the host's right after the restore closes that window; this is
 what ``virsh domtime --sync`` and Proxmox's ``set-time-on-resume`` do. libvirt's
 ``virDomainSetTime`` also issues ``rtc-reset-reinjection`` on x86, so the RTC
 interrupts missed while saved are not replayed on top.
+
+A guest that has just booted can be hours off, too: Windows takes the hardware clock for local time
+unless its image says ``RealTimeIsUniversal``. :func:`correct_guest_clock` runs after each boot.
 """
 
 import logging
@@ -25,6 +28,8 @@ _RESYNC_ATTEMPTS = 10
 _RESYNC_RETRY_S = 1.0
 # The guest agent sets the clock only if /sbin/hwclock is there, which Ubuntu 24.04 no longer installs.
 _NOT_SUPPORTED = 'not currently supported'
+#: A guest that booted may be this far off (seconds): asking for the time takes a moment as well
+_TOLERANCE_S = 2.0
 _DATE_LOOKS, _DATE_LOOK_S = 20, 0.1
 
 
@@ -53,11 +58,24 @@ async def read_guest_utc_offset(vm: Any) -> str:
     return f'{sign}{hours:02d}:{minutes:02d}'
 
 
-def resync_guest_clock(vm: Any) -> bool:
-    """Set the guest clock to the host's UTC time after a restore. Best effort: never raises.
+def correct_guest_clock(vm: Any) -> bool:
+    """Set the clock of a guest that has booted if it is wrong. Best effort: never raises.
 
     Returns:
-        True if the guest clock was set.
+        True if the guest clock is right now.
+    """
+    return resync_guest_clock(vm, after='boot', tolerance=_TOLERANCE_S)
+
+
+def resync_guest_clock(vm: Any, after: str = 'restore', tolerance: float = 0.0) -> bool:
+    """Set the guest clock to the host's UTC time. Best effort: never raises.
+
+    Args:
+        after: what made it wrong, for the log
+        tolerance: leave a clock alone that is off by at most this many seconds
+
+    Returns:
+        True if the guest clock was set, or is right.
     """
     import libvirt
 
@@ -67,6 +85,8 @@ def resync_guest_clock(vm: Any) -> bool:
         try:
             domain = vm._ensure_libvirt_domain()
             behind = time.time() - _stale_guest_time(domain)
+            if abs(behind) <= tolerance:
+                return True
             now = time.time()
             try:
                 domain.setTime({'seconds': int(now), 'nseconds': int((now % 1) * 1e9)})
@@ -77,11 +97,11 @@ def resync_guest_clock(vm: Any) -> bool:
                     _set_with_date(domain)
                 elif 'rtc-reset-reinjection' not in str(e):
                     raise
-            log.info(f"Guest clock resynced after restore (it was {behind:+.3f}s behind the host)")
+            log.info(f'Guest clock set after the {after} (it was {behind:+.3f}s behind the host)')
             return True
         except (libvirt.libvirtError, HypervisorException, KeyError, ValueError) as e:
             if attempt == _RESYNC_ATTEMPTS:
-                log.warning(f"Guest clock not resynced after restore; it may run behind ({e})")
+                log.warning(f'Guest clock not set after the {after}; it may be wrong ({e})')
                 return False
             time.sleep(_RESYNC_RETRY_S)
     return False

@@ -486,6 +486,10 @@ class QEMULifecycleStrategy(AbstractVMLifecycleStrategy):
         else:
             raise GuestAgentTimeoutException(context.vm.vm_name, sum(attempt_budgets), attempt_budgets)
 
+        from adare.hypervisor.qemu.guest_clock import correct_guest_clock
+
+        await asyncio.to_thread(correct_guest_clock, context.vm)
+
         # Repair guest networking before anything depends on it. ADARE pins the
         # NIC to a PCI address that renames the interface away from the name the
         # installer baked in, which leaves netplan guests with no address at all.

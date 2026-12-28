@@ -20,7 +20,7 @@ from adare.core.result import Result
 from adare.database.exceptions import DatabaseError
 from adare.exceptions import LoggedErrorException
 from adare.hypervisor.exceptions import HypervisorException, SnapshotOperationException
-from adare.hypervisor.qemu.file_transfer.smb_strategy import reconnect_share
+from adare.hypervisor.qemu.file_transfer.smb_strategy import reconnect_share, remove_share, write_back_shares
 from adare.types.stages import (
     CleanupShutdownStage,
     SoftwareInstallationStage,
@@ -245,6 +245,10 @@ class DevModeSnapshotsMixin:
                 with self._create_stage_context(CleanupShutdownStage()):
                     await self.vm_manager.stop_vm(self.experiment_ctx, post_interrupt=True)
                 log.debug("VM stopped")
+
+                old_vm = self.experiment_ctx.vm
+                write_back_shares(old_vm)
+                remove_share(getattr(old_vm.config, 'smb_share_path', None))  # the VM gets a new one
 
                 # 3. Rebuild the domain with the (possibly new) RAM and start it.
                 #    Same sequence as start(): the rebuild reconstructs the QEMU

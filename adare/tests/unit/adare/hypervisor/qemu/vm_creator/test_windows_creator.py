@@ -4,6 +4,7 @@ import io
 import re
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import pycdlib
 import pytest
@@ -98,6 +99,15 @@ class TestAutounattendFloppy:
         first_logon = re.search(r'<FirstLogonCommands>(.*)</FirstLogonCommands>', xml, re.S).group(1)
         orders = [int(order) for order in re.findall(r'<Order>(\d+)</Order>', first_logon)]
         assert orders == list(range(1, len(orders) + 1))
+
+    @pytest.mark.parametrize(
+        'template', ['autounattend_win10.xml', 'autounattend_win11.xml', 'autounattend_win11_arm64.xml']
+    )
+    def test_the_hardware_clock_is_read_as_utc_before_the_shutdown(self, template):
+        xml = _render_autounattend(template, setup_level=SetupLevel.BARE)
+
+        commands = [node.text for node in ElementTree.fromstring(xml).iter() if node.tag.endswith('CommandLine')]
+        assert re.fullmatch(r'cmd /c reg add ".*" /v RealTimeIsUniversal .* /f & shutdown /s /t 60 .*', commands[-1])
 
     @pytest.mark.parametrize('template', ['autounattend_win10.xml', 'autounattend_win11.xml'])
     def test_selects_an_edition(self, template):

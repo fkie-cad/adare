@@ -1,5 +1,6 @@
 """Removing a dev session reports what could not be removed instead of only logging it."""
 
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -154,3 +155,21 @@ async def test_restore_marks_a_session_stopped_only_when_its_vm_is_known_to_be_g
         assert await manager.restore_session('s1') is None
 
     assert db.update_session_status.called is marked_stopped
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop', ['shutdown', 'stop_and_remove'])
+async def test_files_the_guest_wrote_in_a_share_reach_the_host(session, remove_vm, tmp_path, stop):
+    share = tmp_path / 'adare_smb_x' / 'share'
+    (share / 'data').mkdir(parents=True)
+    (share / 'data' / 'result.txt').write_text('guest')
+    host = tmp_path / 'mine'
+    note = {'data': {'host_path': str(host), 'files': {}}}
+    share.with_name('staged.json').write_text(json.dumps(note))
+    session.experiment_ctx.vm.config.smb_share_path = str(share)
+
+    with _vm_states(False, False):
+        await getattr(session, stop)()
+
+    assert (host / 'result.txt').read_text() == 'guest'
+    assert share.is_dir()  # goes with the VM's files: a stopped session can start again

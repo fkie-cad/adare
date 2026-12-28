@@ -85,6 +85,16 @@ def test_resync_sets_host_time_and_logs_how_far_behind(caplog):
     assert 'was +90.0' in caplog.text
 
 
+@pytest.mark.parametrize(('behind', 'calls'), [(1.5, 0), (-1.5, 0), (90, 1), (-28800, 1)])
+def test_after_a_boot_only_a_wrong_clock_is_set(monkeypatch, caplog, behind, calls):
+    monkeypatch.setattr(guest_clock, '_stale_guest_time', lambda domain: guest_clock.time.time() - behind)
+    domain = FakeDomain()
+    with caplog.at_level('INFO', logger=guest_clock.__name__):
+        assert guest_clock.correct_guest_clock(FakeRestoredVM(domain))
+    assert len(domain.times) == calls
+    assert ('after the boot' in caplog.text) == bool(calls)
+
+
 def test_resync_retries_until_agent_reconnects():
     domain = FakeDomain(failures=3)
     assert guest_clock.resync_guest_clock(FakeRestoredVM(domain))

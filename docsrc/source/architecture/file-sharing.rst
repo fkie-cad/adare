@@ -80,7 +80,8 @@ directory to the guest at ``//10.0.2.4/qemu``.
 - **Retrieval**: copies read-write shares back from the temporary directory
   to the original host paths (the writeback step), then verifies artifacts.
 - **Cleanup**: performs a safety writeback and removes the temporary
-  directory.
+  directory. A ``dev`` session copies back on every stop and removes the
+  directory with the session, because a stopped session can start again.
 
 .. note::
 
