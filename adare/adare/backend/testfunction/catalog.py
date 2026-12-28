@@ -536,8 +536,10 @@ def _borrow_docs(installed: CatalogEntry, bundled: CatalogEntry) -> CatalogEntry
 
 
 # QGA_PROBE functions the hostside backend can answer from an offline disk image (the
-# others need a live guest: processes, services, registry); used by backend/hostside/testing.py.
-OFFLINE_PROBES = frozenset({'file_permissions', 'file_timestamps', 'user_exists'})
+# others need a live guest: processes, services); used by backend/hostside/testing.py.
+OFFLINE_PROBES = frozenset(
+    {'file_permissions', 'file_timestamps', 'user_exists', 'registry_key_exists', 'registry_value_matches'}
+)
 
 
 def runs_where(category: str, name: str = '') -> str:

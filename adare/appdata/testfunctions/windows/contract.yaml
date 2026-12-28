@@ -8,8 +8,8 @@ collection:
   summary: >-
     The registry of a running Windows guest: whether a key exists and whether a value has the
     expected data (and type). The functions ask the live registry (in the guest agent through
-    ``winreg``, in host test mode through PowerShell over QGA); they do not read offline hive files,
-    and the hostside backend, which has no running Windows guest, cannot run them.
+    ``winreg``, in host test mode through PowerShell over QGA). The hostside backend, which has no
+    running Windows guest, reads the hive files of the disk after the shutdown.
 
 functions:
   registry_key_exists:
@@ -30,11 +30,11 @@ functions:
         - the guest is not Windows, or ``winreg`` is missing
         - a bare or unknown hive (``HKLM`` alone, ``HKEY_FOO\x``)
         - the key exists but denies read access
-        - the hostside backend (refused before boot)
+        - 'in the hostside backend: a key that exists only while Windows runs (``HKLM\HARDWARE``), or a damaged hive'
     limits:
-      - 'Windows guests only. Runs in the guest agent, or in host test mode as a PowerShell ``Test-Path`` over QGA.'
+      - 'Windows guests only. Runs in the guest agent, in host test mode as a PowerShell ``Test-Path`` over QGA, or in the hostside backend on the hive files.'
       - 'Hives: ``HKEY_CLASSES_ROOT`` / ``HKCR``, ``HKEY_CURRENT_USER`` / ``HKCU``, ``HKEY_LOCAL_MACHINE`` / ``HKLM``, ``HKEY_USERS`` / ``HKU``, ``HKEY_CURRENT_CONFIG`` / ``HKCC``, case-insensitive. ``/`` and ``\`` both separate keys.'
-      - '``HKCU`` is the hive of the user the test runs as (the agent''s user; in host test mode the account QGA commands run as), not necessarily the user who did the GUI actions; address another user through ``HKU\<SID>``.'
+      - '``HKCU`` is the hive of the user the test runs as (the agent''s user; in host test mode the account QGA commands run as; in the hostside backend the VM user), not necessarily the user who did the GUI actions; address another user through ``HKU\<SID>``.'
       - 'A key exists or not: values, default value and subkeys are not looked at.'
       - On 64-bit Windows the view (WOW6432Node redirection) is the one of the process that runs the test.
       - In host test mode a bad hive and a denied key read as "does not exist" and fail instead of being an error.
@@ -86,14 +86,14 @@ functions:
         - the guest is not Windows, or ``winreg`` is missing
         - a bare or unknown hive
         - the key or value denies read access
-        - the hostside backend (refused before boot)
+        - 'in the hostside backend: a key that exists only while Windows runs (``HKLM\HARDWARE``), or a damaged hive'
     limits:
-      - 'Windows guests only. Runs in the guest agent, or in host test mode as PowerShell over QGA; hives and separators as in windows.registry_key_exists.'
+      - 'Windows guests only. Runs in the guest agent, in host test mode as PowerShell over QGA, or in the hostside backend on the hive files; hives and separators as in windows.registry_key_exists.'
       - '``value_name: ''''`` selects the default value of the key.'
       - 'In the guest agent the type of ``expected_value`` matters: ``REG_DWORD`` / ``REG_QWORD`` data is an int (write ``1``, not ``''1''``), ``REG_SZ`` / ``REG_EXPAND_SZ`` a string (unexpanded, ``%USERPROFILE%`` stays), ``REG_BINARY`` bytes. A placeholder that resolves to digits becomes an int.'
       - '``value_type`` uses the canonical names: ``REG_NONE``, ``REG_SZ``, ``REG_EXPAND_SZ``, ``REG_BINARY``, ``REG_DWORD``, ``REG_DWORD_BIG_ENDIAN``, ``REG_LINK``, ``REG_MULTI_SZ``, ``REG_RESOURCE_LIST``, ``REG_FULL_RESOURCE_DESCRIPTOR``, ``REG_RESOURCE_REQUIREMENTS_LIST``, ``REG_QWORD`` (case-insensitive). The guest agent reports a ``REG_DWORD`` / ``REG_QWORD`` under these names and also accepts the legacy aliases ``REG_DWORD_LITTLE_ENDIAN`` / ``REG_QWORD_LITTLE_ENDIAN`` (and ``UNKNOWN_TYPE_11``) for them.'
       - 'Host test mode (PowerShell over QGA) compares and names the same way: DWORD/QWORD data is an int, strings are not expanded, ``value_type`` accepts the canonical and the legacy names and the report uses the canonical ones.'
-      - '``HKCU`` is the hive of the user the test runs as (the agent''s user; in host test mode the account QGA commands run as), not necessarily the user who did the GUI actions.'
+      - '``HKCU`` is the hive of the user the test runs as (the agent''s user; in host test mode the account QGA commands run as; in the hostside backend the VM user), not necessarily the user who did the GUI actions.'
     use_cases:
       - title: A setting changed in the GUI
         text: A checkbox or option stored as ``REG_DWORD`` 0/1 or a string.

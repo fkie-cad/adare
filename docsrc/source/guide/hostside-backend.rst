@@ -16,9 +16,9 @@ differential forensic sandbox), whose evidence store records the run.
 
 .. note::
 
-   Scope: QEMU Linux guests (tested: Ubuntu 24.04 arm64 on macOS/HVF). Windows
-   guests and VirtualBox stay on the agent backend; ``--backend hostside``
-   refuses them. The default is, and stays, ``agent``.
+   Scope: Linux and Windows guests on QEMU (tested: Ubuntu 24.04 and Windows 11, both
+   arm64 on macOS/HVF). VirtualBox stays on the agent backend; ``--backend hostside``
+   refuses it. The default is, and stays, ``agent``.
 
 
 Quick start
@@ -30,6 +30,7 @@ Quick start
    uv pip install 'adare[hostside]'          # dissect.* (offline qcow2 / LVM / ext4)
    export ADARE_QFM_SRC=/path/to/qemufile/src # the qfm evidence store, imported by path (see below)
    brew install e2fsprogs                     # only for offline file injection on macOS (debugfs)
+   uv pip install ./adare-ntfs                # only for Windows guests; needs Rust (https://rustup.rs) and qemu-nbd
 
    adare experiment run open-single-text-file -e ubuntu-2404-gis --backend hostside --diff
 
@@ -148,6 +149,8 @@ with a :class:`~adare.backend.hostside.guestfs.GuestFS`:
    only (VM stopped, or a copy): QEMU does not lock out other readers, and reading a
    qcow2 that QEMU is writing risks torn reads. ``stat`` returns inode metadata (mode,
    uid/gid with names resolved from the image's ``/etc/passwd``, atime/mtime/ctime/crtime).
+``WindowsGuestFS``
+   The same for a Windows guest (see :ref:`hostside-windows`): NTFS and the registry.
 ``PatchedGuestFS``
    A base ``GuestFS`` plus the staged offline operations: the guest's *initial* state
    without copying an image.
@@ -169,10 +172,37 @@ shut down cleanly. Each test is evaluated against a state point:
 Consequences: a failing test no longer interrupts the GUI run at its position (the run
 has ended by then); ``continue_on_test_failure`` applies to the verification pass; a test
 that must observe a *mid-run* state needs ``LiveGuestFS``. Tests that need live state
-(``process_running``, ``system_service_status``, registry) fail the pre-flight before boot.
+(``process_running``, ``system_service_status``) fail the pre-flight before boot.
 
 ``file_permissions``, ``file_timestamps``, ``user_exists`` and ``log_entry_exists`` are answered from
 inodes and files of the image (owner names resolved inside the image).
+
+
+.. _hostside-windows:
+
+Windows guests
+==============
+
+The run is the same: mouse and keyboard from outside, then a shutdown, then the tests read the disk.
+``qemu-nbd`` serves the image read-only and the ``adare-ntfs`` package of this repository, a small
+reader written in Rust, reads the file system. It lists the 186,000 names of a Windows 11 disk in
+under a second.
+
+* **Files.** Paths are written as on Windows (``C:\Users\adare\x.txt``, ``C:/Users/adare/x.txt``) and
+  are not case-sensitive. Junctions and symbolic links are followed. Compressed files and alternate
+  data streams (``x.txt:Zone.Identifier``) are read. Only drive ``C:`` is available.
+* **Registry.** ``registry_key_exists`` and ``registry_value_matches`` read the hive files. Changes that
+  Windows had only written to the transaction logs are included. ``HKCU`` is the VM user. Keys that
+  exist only while Windows runs (``HKLM\HARDWARE``) are an error.
+* **File tests.** ``file_permissions`` knows only the read-only flag and no owner, like the test inside
+  the guest. ``created`` of ``file_timestamps`` is the creation time.
+* **Commands** are refused before the VM starts, as are the environment's installation steps: nothing
+  outside can run them. Do them through the GUI, build them into the image, or use the agent backend.
+* **First start.** The first start of an image on ARM installs the graphics driver and can crash. ADARE then starts
+  the VM again when the screen stays dark for 40 seconds, up to three times. An image that was started and
+  shut down once does not have this problem.
+* **Not readable:** a BitLocker volume, and system files that Windows packed with LZX. A test on such a
+  file is an error, never a wrong answer.
 
 
 .. _hostside-inventory:
@@ -225,7 +255,10 @@ classifies every use. Classes:
    * - Tests: ``file_*``, ``json.*``, ``xml.*``, ``csv.*``, ``sqlite.*``, ``excel.*``
      - -
      - Run unchanged on the host over a mirror of the files read from the image.
-   * - Tests: ``process_running``, ``system_service_status``, registry, event log
+   * - Tests: ``windows.registry_key_exists``, ``windows.registry_value_matches``
+     - -
+     - Read from the registry files of the image after shutdown.
+   * - Tests: ``process_running``, ``system_service_status``
      - d
      - Need live guest state; pre-flight failure. They require the RAM-first ``LiveGuestFS``.
    * - Per-action guest clock probe
@@ -268,7 +301,7 @@ Consistency and limits
 * The existing ``--gui-mode host`` / ``--test-mode host`` options are unchanged: they remove
   the agent's *transport* but still use ``qemu-guest-agent`` (QGA) in the guest for
   commands, file transfer and installations. ``--backend hostside`` uses no QGA.
-* The agent backend remains the reference for Windows guests, VirtualBox, multi-machine
+* The agent backend remains the reference for VirtualBox, multi-machine
   playbooks and every ``command:`` that is not a file effect.
 
 Debugging aids: ``ADARE_HOSTSIDE_SKIP_INJECT=1`` (do not apply staged operations),

@@ -2,13 +2,14 @@
 
 import asyncio
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from adare.backend.hostside import backend as backend_module
 from adare.backend.hostside.backend import BACKEND_AGENT, BACKEND_HOSTSIDE, is_hostside, resolve_backend
 from adare.backend.hostside.client import HostsideClient, HostsideUnsupportedError
-from adare.backend.hostside.commands import CommandPlanner, guest_tzinfo
+from adare.backend.hostside.commands import CommandPlanner
 from adare.backend.hostside.guestfs import StagedOp
 
 pytestmark = pytest.mark.unit
@@ -41,7 +42,7 @@ def test_is_hostside():
 
 
 class _FakeSession:
-    guest_tz = guest_tzinfo('UTC')
+    guest_tz = ZoneInfo('UTC')
 
     def __init__(self):
         self.pulls = []
@@ -103,6 +104,8 @@ def test_staged_op_defaults():
 class _ProbeFS:
     """Just what the probe proxies read: ``/etc/passwd``, one file's inode, name lookups."""
 
+    is_windows = False
+
     origin = 'probe-fs'
     consistency = 'quiesced'
 
@@ -142,7 +145,7 @@ def _run_hostside(function, fs, **parameter):
         fs_for_test=lambda name: fs,
         state_of=lambda name: 'final',
         markers=SimpleNamespace(marker=lambda *a, **k: None),
-        guest_tz=guest_tzinfo('Europe/Berlin'),
+        guest_tz=ZoneInfo('Europe/Berlin'),
     )
     instance = type('ProbeTest', (), {'host_mode_category': HostModeCategory.QGA_PROBE})()
     instance.parameter = SimpleNamespace(**parameter)

@@ -31,13 +31,14 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from adare.backend.hostside import fsdiff
 from adare.backend.hostside.client import HostsideClient, HostsideUnsupportedError
-from adare.backend.hostside.commands import CLASS_INJECT, CommandPlan, CommandPlanner, guest_tzinfo
+from adare.backend.hostside.commands import CLASS_INJECT, CommandPlan, CommandPlanner, WindowsCommandPlanner
+from adare.backend.hostside.disk import DiskError
 from adare.backend.hostside.guestfs import (
     GuestFS,
     GuestFSError,
@@ -61,6 +62,12 @@ SETTLE_SECONDS = 12.0
 #: A frame needs at least this share of non-black pixels to count as a desktop (not "Display output is not active.")
 DESKTOP_CONTENT_SHARE = 0.3
 MIN_BOOT_SECONDS = 25.0
+# The first start of a Windows image with the PCI graphics card installs its driver (viogpudo), which can
+# crash. Windows then restarts itself, and a restart inside a running QEMU on Apple hardware mostly dies: the
+# screen stays dark. A new QEMU process helps; an image that was started and shut down once is not affected.
+DARK_SHARE = 0.02
+DARK_SECONDS = 40.0
+MAX_RESTARTS = 3
 CONFIRM_AFTER_SECONDS = 6.0
 
 
@@ -100,15 +107,15 @@ class HostsideSession:
         self.pending_pulls: list[tuple[str, Path]] = []
         self.pull_results: list[dict] = []
         self.timings = HostsideTimings()
-        self.guest_tz = guest_tzinfo(None)
+        self.guest_tz: tzinfo = UTC
         self.injection: dict | None = None
         self.shutdown: dict | None = None
         self.quiesced = False
         self.interaction_index: int | None = None
         self.testfunctions: dict = {}
-        self._base_fs: OfflineDiskGuestFS | None = None
+        self._base_fs: GuestFS | None = None
         self._initial_fs: PatchedGuestFS | None = None
-        self._final_fs: OfflineDiskGuestFS | None = None
+        self._final_fs: GuestFS | None = None
         self._stage_time = 0.0
         self._run_started = 0.0
         self.test_results: dict[str, str] = {}
@@ -139,6 +146,19 @@ class HostsideSession:
     @property
     def base_image(self) -> Path:
         return Path(self.vm.get_base_disk_path())
+
+    @property
+    def is_windows(self) -> bool:
+        return (self.context.guest_platform or '').lower() == 'windows'
+
+    def open_image(self, image: Path) -> GuestFS:
+        """The guest's files on a disk image that no VM is writing to."""
+        if not self.is_windows:
+            return OfflineDiskGuestFS(image)
+        from adare.backend.hostside.windows_guest import WindowsGuestFS
+        from adare.config import get_vm_credentials
+
+        return WindowsGuestFS(image, user=get_vm_credentials('windows')[0])
 
     # --------------------------------------------------------------- planning
 
@@ -179,10 +199,14 @@ class HostsideSession:
         from adare.backend.experiment.postsetup import normalize_step
         from adare.types.playbook import CommandAction
 
-        users = self._users(base_fs)
         resolver, resolve_ctx, vm_user = self._resolver()
-        uid, gid = users.get(vm_user or '', (1000, 1000))
-        planner = CommandPlanner(uid=uid, gid=gid, tz=self.guest_tz, now=self._stage_time, users=users)
+        planner: CommandPlanner | WindowsCommandPlanner
+        if self.is_windows:
+            planner = WindowsCommandPlanner()
+        else:
+            users = self._users(base_fs)
+            uid, gid = users.get(vm_user or '', (1000, 1000))
+            planner = CommandPlanner(uid=uid, gid=gid, tz=self.guest_tz, now=self._stage_time, users=users)
 
         # environment installations run before the playbook
         installations = []
@@ -272,12 +296,9 @@ class HostsideSession:
         self.markers = open_markers(self.run_dir / 'qfm', ctx.experiment_run_ulid or 'adare-run', spec, images)
         self.markers.marker('adare.hostside.stage.start', vm=self.vm.vm_name)
 
-        base_fs = await asyncio.to_thread(OfflineDiskGuestFS, self.overlay)
+        base_fs = await asyncio.to_thread(self._open_or_fail, self.overlay)
         try:
-            tz_name = None
-            with contextlib.suppress(GuestFSError):
-                tz_name = base_fs.read_text('/etc/timezone').strip()
-            self.guest_tz = guest_tzinfo(tz_name)
+            self.guest_tz = base_fs.tzinfo()
             self.analyze(base_fs)
             self._write_postsetup_log()
 
@@ -323,6 +344,12 @@ class HostsideSession:
             interaction_index=self.interaction_index,
         )
 
+    def _open_or_fail(self, image: Path) -> GuestFS:
+        try:
+            return self.open_image(image)
+        except DiskError as e:
+            raise LoggedException(log, f'Host-side backend: {e}') from e
+
     def _load_testfunctions(self) -> None:
         from adare.config.configdirectory import STATE_DIR
         from adarelib.testset.testfunction import import_basictest_subclasses
@@ -335,7 +362,7 @@ class HostsideSession:
         from adare.backend.hostside.testing import HostsideTestExecutor
 
         tests = getattr(self.context.playbook, 'tests', None) or []
-        problems = HostsideTestExecutor.validate_offline(tests, self.testfunctions) if tests else []
+        problems = HostsideTestExecutor.validate_offline(tests, self.testfunctions, self.is_windows) if tests else []
         problems += [
             f'condition {label!r}: nobody in the guest can be asked while it runs; wait for something on the screen'
             for label in asked_in_guest(self.context.playbook)
@@ -355,7 +382,8 @@ class HostsideSession:
         with StageCtxManager(VMStartStage(), ctx.experiment_run_ulid, ctx.user_interrupt_event) as start_stage:
             self.markers.marker('adare.vm.start')
             await self.vm.start(stop_event=ctx.user_interrupt_event, stage_ctx=start_stage)
-        started = time.monotonic()
+        started = lit = time.monotonic()
+        restarts = 0
         watch = BootScreenWatch(self.vm)
         with StageCtxManager(VMDisplayWaitStage(), ctx.experiment_run_ulid, ctx.user_interrupt_event):
             while True:
@@ -369,6 +397,15 @@ class HostsideSession:
                     and watch.content_share() >= DESKTOP_CONTENT_SHARE
                 ):
                     break
+                if not self.is_windows or watch.content_share() >= DARK_SHARE:
+                    lit = time.monotonic()
+                elif time.monotonic() - lit > DARK_SECONDS and restarts < MAX_RESTARTS:
+                    restarts += 1
+                    log.warning(f'The screen has been dark for {DARK_SECONDS:.0f} s: Windows is started again')
+                    self.markers.marker('adare.vm.restart', attempt=restarts, dark_s=DARK_SECONDS)
+                    await self.vm.stop(force=True, silent=True)
+                    await self.vm.start(stop_event=ctx.user_interrupt_event)
+                    lit = time.monotonic()
                 if elapsed > timeout:
                     raise LoggedException(
                         log,
@@ -426,17 +463,20 @@ class HostsideSession:
             return self.initial_fs()
         return self.final_fs()
 
-    def initial_fs(self) -> PatchedGuestFS:
+    def initial_fs(self) -> GuestFS:
+        if self._base_fs is None:
+            self._base_fs = self.open_image(self.base_image)
+        if not self.staged_ops:
+            return self._base_fs
         if self._initial_fs is None:
-            self._base_fs = OfflineDiskGuestFS(self.base_image)
             self._initial_fs = PatchedGuestFS(self._base_fs, list(self.staged_ops), now=self._stage_time)
         return self._initial_fs
 
-    def final_fs(self) -> OfflineDiskGuestFS:
+    def final_fs(self) -> GuestFS:
         if not self.quiesced:
             raise GuestFSError('the guest is still running: its disk image is only readable after quiesce')
         if self._final_fs is None:
-            self._final_fs = OfflineDiskGuestFS(self.overlay)
+            self._final_fs = self.open_image(self.overlay)
         return self._final_fs
 
     # ------------------------------------------------------------- live check
@@ -515,7 +555,7 @@ class HostsideSession:
             )
             pressed.append(True)
 
-        helper = asyncio.create_task(confirm_dialog())
+        helper = asyncio.create_task(asyncio.sleep(0) if self.is_windows else confirm_dialog())
         t0 = time.monotonic()
         try:
             await self.vm.stop(force=False, timeout=timeout)
@@ -552,25 +592,12 @@ class HostsideSession:
             )
 
     def collect_system_info(self, output_file: Path) -> bool:
-        """Minimal system info from the image (``/etc/os-release``); the agent backend asks the guest."""
+        """Name and version of the guest's system from the image; the agent backend asks the guest."""
         import yaml
 
         try:
             fs = self.final_fs() if self.quiesced else self.initial_fs()
-            osr = {}
-            for line in fs.read_text('/etc/os-release').splitlines():
-                if '=' in line:
-                    k, _, v = line.partition('=')
-                    osr[k] = v.strip('"')
-            info = {
-                'os_info': {
-                    'name': osr.get('NAME'),
-                    'version_id': osr.get('VERSION_ID'),
-                    'version': osr.get('VERSION'),
-                    'source': 'offline image (/etc/os-release)',
-                },
-            }
-            output_file.write_text(yaml.safe_dump(info, sort_keys=False))
+            output_file.write_text(yaml.safe_dump({'os_info': fs.os_info()}, sort_keys=False))
             return True
         except (GuestFSError, OSError, yaml.YAMLError) as e:
             log.warning(f'Host-side system info failed: {e}')
@@ -580,8 +607,7 @@ class HostsideSession:
         """Offline base-vs-overlay diff (called after quiesce, before the overlay is removed)."""
         started = time.monotonic()
         try:
-            base = self._base_fs or OfflineDiskGuestFS(self.base_image)
-            self._base_fs = base
+            base = self._base_fs = self._base_fs or self.open_image(self.base_image)
             result = fsdiff.diff(base, self.final_fs())
         except (GuestFSError, OSError) as e:
             log.warning(f'Host-side filesystem diff failed: {e}')

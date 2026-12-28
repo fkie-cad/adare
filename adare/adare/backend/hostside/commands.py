@@ -22,7 +22,6 @@ import shlex
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import cast
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from adare.backend.hostside.guestfs import StagedOp, normalize
 
@@ -55,16 +54,6 @@ class CommandPlan:
         return self.category == CLASS_INJECT and bool(self.ops)
 
 
-def guest_tzinfo(timezone_name: str | None) -> tzinfo:
-    """tzinfo for the guest's ``/etc/timezone`` content (UTC when unknown)."""
-    if timezone_name:
-        try:
-            return ZoneInfo(timezone_name.strip())
-        except (ZoneInfoNotFoundError, ValueError):
-            pass
-    return UTC
-
-
 def parse_touch_stamp(stamp: str, tz: tzinfo) -> float:
     """``touch -t [[CC]YY]MMDDhhmm[.ss]`` -> epoch seconds, in the guest's time zone."""
     main, _, secs = stamp.partition('.')
@@ -81,6 +70,14 @@ def parse_touch_stamp(stamp: str, tz: tzinfo) -> float:
         raise ValueError(f'unsupported touch -t stamp {stamp!r}')
     dt = datetime.strptime(main, fmt).replace(tzinfo=tz)
     return (dt + timedelta(seconds=int(secs or 0))).timestamp()
+
+
+class WindowsCommandPlanner:
+    """Refuses every command: nothing on the host writes to a Windows disk before the first boot."""
+
+    def plan(self, command: str, *, shell: bool = False, admin: bool = False, cwd: str | None = None) -> CommandPlan:
+        reason = 'commands need the agent on a Windows guest (do it through the GUI, or when the image is built)'
+        return CommandPlan(command.strip(), CLASS_GUEST, reason=reason)
 
 
 class CommandPlanner:

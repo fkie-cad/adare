@@ -21,13 +21,10 @@ from adare.backend.hostside.guestfs import GuestFS, GuestStat
 
 log = logging.getLogger(__name__)
 
-#: Pseudo filesystems and volatile trees that are not part of a disk comparison.
-DEFAULT_EXCLUDES = ('/proc', '/sys', '/dev', '/run')
-
 #: Path patterns that identify the in-guest agent's own footprint.
 AGENT_PATTERNS = {
     'adarevm / adarelib packages': re.compile(r'(^|/)(adarevm|adarelib)([-_./]|$)', re.I),
-    'agent install dir (/adare)': re.compile(r'^/adare(/|$)'),
+    'agent install dir (/adare)': re.compile(r'^(C:)?/adare(/|$)'),
     'agent Python dependencies (/usr/local dist-packages, pip/uv/conda caches)': re.compile(
         r'(^/usr/local/lib/python[^/]*/(dist|site)-packages/|/\.cache/(pip|uv)|/\.miniforge3|/\.local/(lib|share/uv)|/\.venv)'
     ),
@@ -40,12 +37,12 @@ def _readable(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).isoformat() if epoch else ''
 
 
-def snapshot(fs: GuestFS, excludes: tuple[str, ...] = DEFAULT_EXCLUDES) -> dict[str, GuestStat]:
-    """Every non-excluded path of the filesystem (lstat), keyed by path."""
+def snapshot(fs: GuestFS) -> dict[str, GuestStat]:
+    """Every path of the filesystem (lstat) but its ``diff_excludes``, keyed by path."""
     files: dict[str, GuestStat] = {}
     started = time.monotonic()
     for st in fs.iter_tree('/'):
-        if any(st.path == ex or st.path.startswith(ex + '/') for ex in excludes):
+        if any(st.path == ex or st.path.startswith(ex + '/') for ex in fs.diff_excludes):
             continue
         files[st.path] = st
     log.info(f"hostside fsdiff scanned {len(files)} entries of {fs.origin} in {time.monotonic() - started:.1f}s")
@@ -67,12 +64,10 @@ def _differs(a: GuestStat, b: GuestStat) -> list[str]:
     return changed
 
 
-def diff(
-    base: GuestFS, final: GuestFS, excludes: tuple[str, ...] = DEFAULT_EXCLUDES
-) -> dict[str, list[dict[str, Any]]]:
+def diff(base: GuestFS, final: GuestFS) -> dict[str, list[dict[str, Any]]]:
     """Added / removed / modified entries between two filesystems (directories included)."""
-    before = snapshot(base, excludes)
-    after = snapshot(final, excludes)
+    before = snapshot(base)
+    after = snapshot(final)
     result: dict[str, list[dict[str, Any]]] = {'added': [], 'removed': [], 'modified': []}
     for path, st in after.items():
         old = before.get(path)

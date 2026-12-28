@@ -8,8 +8,9 @@ swaps the transport: the "pull" is a read from a :class:`GuestFS` (the offline
 disk image, or the initial state), and the file-metadata probes (permissions,
 timestamps) are inode reads, not ``stat`` run inside the guest.
 
-Tests that need *live* state (``process_running``, ``system_service_status``,
-registry, ...) cannot be answered from a disk image and are reported as such, not
+Of a Windows image, registry tests are answered from the hive files.
+
+Tests that need *live* state (``process_running``, ``system_service_status``, ...) cannot be answered from a disk image and are reported as such, not
 guessed: they need the RAM-first :class:`~adare.backend.hostside.guestfs.LiveGuestFS`.
 """
 
@@ -25,7 +26,7 @@ from typing import Any, cast
 
 from adare.backend.experiment.guest_to_host_test_executor import GuestToHostTestExecutor
 from adare.backend.experiment.host_services.guest_command_proxy import GuestClock
-from adare.backend.hostside.guestfs import GuestFileNotFound, GuestFS, GuestFSError, GuestFSUnsupported, normalize
+from adare.backend.hostside.guestfs import GuestFileNotFound, GuestFS, GuestFSError, GuestFSUnsupported
 from adare.backend.testfunction.catalog import OFFLINE_PROBES  # QGA probes a disk image can answer
 from adarelib.event.event import TestResult
 from adarelib.testset.basictest import BasicTest, HostModeCategory
@@ -51,7 +52,7 @@ class GuestFSFileProxy:
         self._cache: dict[str, Path] = {}
 
     def _guest_path_to_local(self, guest_path: str) -> Path:
-        return self._temp_root / normalize(guest_path).lstrip('/')
+        return self._temp_root / self.fs.mirror_name(guest_path)
 
     async def pull_file(self, guest_path: str, force: bool = False) -> Path:
         if not force and guest_path in self._cache:
@@ -100,12 +101,15 @@ class GuestFSCommandProxy:
     def __init__(self, fs: GuestFS, tz: tzinfo | None = None):
         self.fs = fs
         self.tz = tz
+        self.is_windows = fs.is_windows
 
     async def get_file_permissions(self, guest_path: str) -> dict:
         try:
             st = self.fs.stat(guest_path)
         except GuestFileNotFound as e:
             raise FileNotFoundError(f'{guest_path} does not exist in {self.fs.origin}: {e}') from e
+        if self.is_windows:  # no owner and group, as for the test inside a Windows guest
+            return {'permissions': f'{st.permissions:o}'}
         return {
             'permissions': f'{st.permissions:o}',
             'owner': self.fs.name_of_uid(st.uid),
@@ -117,7 +121,22 @@ class GuestFSCommandProxy:
             st = self.fs.stat(guest_path)
         except GuestFileNotFound as e:
             raise FileNotFoundError(f'{guest_path} does not exist in {self.fs.origin}: {e}') from e
-        return {'mtime': st.mtime, 'atime': st.atime, 'ctime': st.ctime}
+        changed = st.crtime if self.is_windows else st.ctime  # Windows: the creation time
+        return {'mtime': st.mtime, 'atime': st.atime, 'ctime': changed}
+
+    async def registry_key_exists(self, key_path: str) -> bool:
+        return bool(self._registry().key_exists(key_path))
+
+    async def registry_value_get(self, key_path: str, value_name: str) -> tuple[bool, object, str | None]:
+        """``(exists, data as winreg types it, type name)``, like the proxy that asks a running guest."""
+        value = self._registry().value(key_path, value_name)
+        return (True, value.typed, value.type_name) if value else (False, None, None)
+
+    def _registry(self) -> Any:
+        registry = getattr(self.fs, 'registry', None)
+        if registry is None:
+            raise GuestFSUnsupported(f'{self.fs.origin} has no Windows registry')
+        return registry
 
     async def get_guest_clock(self) -> GuestClock:
         """No guest is running: the host clock (the guest RTC is seeded from it) in the image's time zone."""
@@ -194,12 +213,12 @@ class HostsideTestExecutor(GuestToHostTestExecutor):
         func = test_function.split('.')[-1]
         if func not in OFFLINE_PROBES:
             return TestResult.error(
-                [f"'{func}' needs live guest state (process/service/registry); an offline image cannot answer it"]
+                [f"'{func}' needs live guest state (process/service); an offline image cannot answer it"]
             )
         return await super()._execute_qga_probe_test(test_name, test_function, test_instance)
 
     @staticmethod
-    def validate_offline(playbook_tests: list, testfunction_collection: dict) -> list[str]:
+    def validate_offline(playbook_tests: list, testfunction_collection: dict, windows: bool = False) -> list[str]:
         """Pre-flight: tests an offline image cannot evaluate (so the run fails before boot, not after)."""
         issues = []
         # visual tests read the live screen; hostside tests run after the VM is shut down, with none.
@@ -224,6 +243,9 @@ class HostsideTestExecutor(GuestToHostTestExecutor):
             is_probe = getattr(cls, 'host_mode_category', None) == HostModeCategory.QGA_PROBE
             if is_probe and short not in OFFLINE_PROBES:
                 issues.append(f"Test '{getattr(test, 'name', '?')}' ({full}) needs live guest state")
+            elif full.startswith('linux.' if windows else 'windows.'):
+                guest = 'Windows' if windows else 'Linux'
+                issues.append(f"Test '{getattr(test, 'name', '?')}' ({full}) does not run on {guest} guests")
         return issues
 
     def cleanup(self) -> None:

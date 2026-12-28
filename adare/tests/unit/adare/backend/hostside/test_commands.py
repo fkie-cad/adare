@@ -1,5 +1,7 @@
 """Classification of playbook commands for the host-side backend (class a/b/c/d)."""
 
+from zoneinfo import ZoneInfo
+
 import pytest
 
 from adare.backend.hostside.commands import (
@@ -8,7 +10,6 @@ from adare.backend.hostside.commands import (
     CLASS_INJECT,
     CLASS_PROVISION,
     CommandPlanner,
-    guest_tzinfo,
     parse_touch_stamp,
 )
 
@@ -48,7 +49,7 @@ def test_recursive_rm_is_not_stageable(planner):
 
 
 def test_touch_atime_uses_the_guest_time_zone():
-    cet = guest_tzinfo('Europe/Berlin')
+    cet = ZoneInfo('Europe/Berlin')
     planner = CommandPlanner(tz=cet, now=1.0)
     (op,) = planner.plan('touch -a -t 200001010000 /f').ops
     assert op.atime == 946681200.0  # 2000-01-01 00:00 CET == 1999-12-31 23:00 UTC
@@ -56,7 +57,7 @@ def test_touch_atime_uses_the_guest_time_zone():
 
 
 def test_touch_stamp_forms():
-    utc = guest_tzinfo('UTC')
+    utc = ZoneInfo('UTC')
     assert parse_touch_stamp('200001010000', utc) == 946684800.0
     assert parse_touch_stamp('0001010000', utc) == 946684800.0
     assert parse_touch_stamp('200001010000.30', utc) == 946684830.0

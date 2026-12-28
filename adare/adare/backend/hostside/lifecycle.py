@@ -27,10 +27,10 @@ def prepare(context: Any, hypervisor_type: str) -> None:
     from adare.backend.hostside.session import HostsideSession
 
     platform = (context.guest_platform or '').lower()
-    if hypervisor_type != 'qemu' or platform != 'linux':
+    if hypervisor_type != 'qemu' or platform not in ('linux', 'windows'):
         raise LoggedException(
             log,
-            f"The host-side backend supports QEMU Linux guests only (this environment: "
+            f"The host-side backend supports Linux and Windows guests on QEMU only (this environment: "
             f"{hypervisor_type}/{platform or 'unknown'}). Use --backend agent.",
         )
     vm = cast(Any, context.vm)
@@ -92,7 +92,7 @@ async def diff(context: Any, event: threading.Event | None) -> None:
             return
         metadata = {
             'diff_mode': 'host',
-            'tool': 'adare-hostside-dissect',
+            'tool': 'adare-hostside-ntfs' if session.is_windows else 'adare-hostside-dissect',
             'base_disk_path': str(session.base_image),
             'overlay_disk_path': str(session.overlay),
         }

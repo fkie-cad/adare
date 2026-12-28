@@ -70,6 +70,9 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   passwords no longer appear in the host's debug log.
 
 ### Added
+- `--backend hostside` runs Windows guests, with nothing of ADARE inside them: mouse and keyboard from outside, and
+  after the shutdown the file and registry tests and `--diff` read the disk. Commands and installation steps are
+  refused before the VM starts. Needs the new `adare-ntfs` package (`uv pip install ./adare-ntfs`, built with Rust).
 - New Windows images on ARM run from a virtio disk, so `dev` sessions on them can have checkpoints. The image build
   moves the finished disk from NVMe and notes it in the image record (`disk_bus`). Existing images run as before.
 - Playbooks take `popups:`, a list of windows that may appear at any time and how to close them (`when`,

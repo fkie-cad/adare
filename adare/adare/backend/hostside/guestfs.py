@@ -10,6 +10,8 @@ and how consistent they are*, stated by :attr:`GuestFS.consistency`:
     for a *quiesced* image only: VM stopped, or a snapshot/copy. No guest
     involvement at all. Sees what reached the disk, which after a clean shutdown
     is everything.
+``WindowsGuestFS`` (:mod:`~adare.backend.hostside.windows_guest`)
+    The same for a Windows guest: NTFS and the registry.
 ``PatchedGuestFS``
     A base ``GuestFS`` plus the offline file operations that were staged into the
     overlay before first boot. Reconstructs the *initial* state (base image +
@@ -31,9 +33,10 @@ import shutil
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, ClassVar, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from adare.backend.hostside import disk
 
@@ -97,7 +100,11 @@ def normalize(path: str) -> str:
 
 
 class GuestFS(ABC):
-    """Read-only guest filesystem. Paths are absolute POSIX paths inside the guest."""
+    """Read-only guest filesystem. Paths are absolute POSIX paths inside the guest (see ``WindowsGuestFS``)."""
+
+    is_windows: ClassVar[bool] = False
+    #: Pseudo filesystems and volatile files that are not part of a disk comparison.
+    diff_excludes: ClassVar[tuple[str, ...]] = ('/proc', '/sys', '/dev', '/run')
 
     #: What the answers are consistent with; recorded as marker/provenance data.
     consistency: str = 'unknown'
@@ -220,6 +227,27 @@ class GuestFS(ABC):
         with self.open(path) as src, dest.open('wb') as out:
             shutil.copyfileobj(src, out)
         return dest
+
+    def mirror_name(self, path: str) -> str:
+        """``path`` as a relative path for a copy on the host."""
+        return normalize(path).lstrip('/')
+
+    def tzinfo(self) -> tzinfo:
+        """The guest's time zone (UTC when the image does not say)."""
+        with contextlib.suppress(GuestFSError, ZoneInfoNotFoundError, ValueError):
+            return ZoneInfo(self.read_text('/etc/timezone').strip())
+        return UTC
+
+    def os_info(self) -> dict[str, Any]:
+        """Name and version of the guest's operating system, and where they come from."""
+        lines = (line.partition('=') for line in self.read_text('/etc/os-release').splitlines())
+        release = {key: value.strip('"') for key, _, value in lines}
+        return {
+            'name': release.get('NAME'),
+            'version_id': release.get('VERSION_ID'),
+            'version': release.get('VERSION'),
+            'source': 'offline image (/etc/os-release)',
+        }
 
     def name_of_uid(self, uid: int) -> str:
         return self._passwd_name('/etc/passwd', uid)

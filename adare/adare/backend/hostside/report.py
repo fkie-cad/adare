@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 _AGENT_LOG = re.compile(r'qemu-ga|qemu-guest-agent|adarevm|adare-agent', re.I)
 _AGENT_PROBES = ('/adare', '/home/adare/.cache/pip', '/home/adare/.miniforge3', '/root/.cache/pip')
+_WINDOWS_AGENT_PROBES = ('C:/adare', 'C:/Users/adare/AppData/Local/pip')
 
 
 def _line_epoch(line: str) -> float | None:
@@ -63,7 +64,7 @@ def agent_log_lines(fs: GuestFS, since: float | None = None, limit: int = 20) ->
 def agent_artifacts(fs: GuestFS, diff_result: dict | None) -> dict:
     """The in-guest agent's files present in the final image (and, when diffed, those the run added)."""
     probes = {}
-    for path in _AGENT_PROBES:
+    for path in _WINDOWS_AGENT_PROBES if fs.is_windows else _AGENT_PROBES:
         if fs.lexists(path):
             try:
                 n = sum(1 for _ in fs.iter_tree(path)) if fs.is_dir(path) else 1
