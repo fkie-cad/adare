@@ -472,6 +472,7 @@ class WaitUntilActionStartEvent(ActionStartEvent):
     """Event for wait until action start."""
 
     target_info: dict[str, Any] | None = None
+    condition: str | None = None  # in words, if it is more than one target on the screen
     timeout: float | None = None
     check_interval: float | None = None
     initial_delay: float | None = None
@@ -485,6 +486,7 @@ class WaitUntilActionCompleteEvent(ActionCompleteEvent):
     """Event for wait until action completion."""
 
     target_info: dict[str, Any] | None = None
+    condition: str | None = None
     coordinates: tuple[int, int] | None = None
     found: bool = False
 

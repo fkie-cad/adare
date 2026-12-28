@@ -400,6 +400,7 @@ class EventManager:
         target = self._extract_wait_until_target(action)
         return WaitUntilActionStartEvent(
             target_info=self._get_target_info(target),
+            condition=self._condition_in_words(action),
             timeout=getattr(action, 'timeout', None),
             check_interval=getattr(action, 'check_interval', None),
             initial_delay=getattr(action, 'initial_delay', None),
@@ -411,10 +412,16 @@ class EventManager:
         target = self._extract_wait_until_target(action)
         return WaitUntilActionCompleteEvent(
             target_info=self._get_target_info(target),
+            condition=self._condition_in_words(action),
             coordinates=result.coordinates,
             found=result.success,
             **event_data,
         )
+
+    @staticmethod
+    def _condition_in_words(action: WaitUntilAction) -> str | None:
+        """The condition, unless it is a single target to appear, which ``target_info`` has."""
+        return None if action.condition.exists else action.condition.label
 
     def _create_loop_start_event(self, action, event_data):
         """Create start event for LoopAction."""

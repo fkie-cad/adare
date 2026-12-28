@@ -160,12 +160,14 @@ def _display_wait_until(action_data: dict, is_complete: bool) -> str:
         elif target_info.get('position'):
             target_desc = f"position {target_info['position']}"
 
+    awaited = action_data.get('condition') or f"{target_desc} appears"
+
     if is_complete:
         if action_data.get('found'):
-            return f"wait until {target_desc} appears - found text"
+            return f"wait until {awaited} - done"
         if timeout:
-            return f"wait until {target_desc} appears (timeout after {timeout}s)"
-        return f"wait until {target_desc} appears - failed"
+            return f"wait until {awaited} (timeout after {timeout}s)"
+        return f"wait until {awaited} - failed"
 
     config_parts = []
     if timeout:
@@ -178,8 +180,8 @@ def _display_wait_until(action_data: dict, is_complete: bool) -> str:
         config_parts.append(f"interval: {check_interval}s")
 
     if config_parts:
-        return f"wait until {target_desc} appears ({', '.join(config_parts)})"
-    return f"wait until {target_desc} appears"
+        return f"wait until {awaited} ({', '.join(config_parts)})"
+    return f"wait until {awaited}"
 
 
 def _display_loop(action_data: dict, is_complete: bool) -> str:
