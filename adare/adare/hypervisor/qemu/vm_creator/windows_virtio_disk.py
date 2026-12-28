@@ -3,7 +3,8 @@
 QEMU cannot save the state of a VM with an NVMe disk, so such a VM has no checkpoints. Windows Setup
 needs NVMe on ARM, because it has no driver for virtio disks. The guest tools bring one (``viostor``),
 but Windows loads a disk driver at boot only after it has seen such a disk. So the installed system
-boots once with a small virtio disk beside its own, and then from virtio.
+boots once with a small virtio disk beside its own, and then from virtio. The first of these starts also
+swaps the graphics driver (see ``windows_graphics_driver``).
 
 The disk still boots from NVMe afterwards: an ADARE that does not know about this runs it as before.
 """
@@ -49,6 +50,7 @@ def move_to_virtio(disk: Path, dest_disk: Path, checks: list[ProvisionCommand], 
         False if Windows does not start from virtio; *dest_disk* does not exist then.
     """
     from adare.hypervisor.qemu.vm_creator.provision_creator import run_provision
+    from adare.hypervisor.qemu.vm_creator.windows_graphics_driver import use_official_driver
 
     with_driver = disk.with_name(f'{disk.stem}.virtio.qcow2')
     with_driver.unlink(missing_ok=True)
@@ -62,6 +64,7 @@ def move_to_virtio(disk: Path, dest_disk: Path, checks: list[ProvisionCommand], 
                 title='Virtio disk driver',
                 second_disk=Path(second.name),
                 flatten=False,
+                after_commands=use_official_driver,
                 **options,
             )
         run_provision(with_driver, dest_disk, checks, title='ADARE readiness check', disk_bus='virtio', **options)

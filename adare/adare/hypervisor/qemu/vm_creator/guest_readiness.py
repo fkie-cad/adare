@@ -241,8 +241,10 @@ def make_guest_ready(
         return disk_path
     ready = disk_path.with_name(f'{disk_path.stem}.ready.qcow2')
     build_log = disk_path.with_name(f'{disk_path.stem}_readiness.log')
+    after_commands = _package_list_collector(disk_path) if os_def.platform == 'linux' else None
     if os_def.platform == 'windows' and os_def.architecture == 'aarch64':
         from adare.backend.vm.image_record import note_disk_bus
+        from adare.hypervisor.qemu.vm_creator.windows_graphics_driver import use_official_driver
         from adare.hypervisor.qemu.vm_creator.windows_virtio_disk import move_to_virtio
 
         moved = move_to_virtio(
@@ -260,6 +262,7 @@ def make_guest_ready(
         if moved:
             os.replace(ready, disk_path)
             return disk_path
+        after_commands = use_official_driver
     try:
         run_provision(
             base_disk=disk_path,
@@ -272,7 +275,7 @@ def make_guest_ready(
             allow_emulation=allow_emulation,
             compress=compress,
             title='ADARE readiness check',
-            after_commands=_package_list_collector(disk_path) if os_def.platform == 'linux' else None,
+            after_commands=after_commands,
         )
     except HypervisorException as e:
         # RecipeProvisionError for a failed step; overlay/boot errors are plain ones.

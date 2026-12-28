@@ -16,6 +16,7 @@ from adare.hypervisor.qemu.vm_creator.guest_readiness import (
     make_guest_ready,
 )
 from adare.hypervisor.qemu.vm_creator.os_catalog import SetupLevel, get_os_definition
+from adare.hypervisor.qemu.vm_creator.windows_graphics_driver import use_official_driver
 from adare.hypervisor.qemu.vm_creator.windows_virtio_disk import LOAD_DRIVER_AT_BOOT
 
 pytestmark = pytest.mark.unit
@@ -57,6 +58,7 @@ def test_the_checks_run_from_the_virtio_disk(disk):
     assert _ready(disk, provisions) == disk
     (first, driver, options), (second, checks, checked) = provisions.passes
     assert (first, driver, options['flatten']) == ('win.qcow2', [LOAD_DRIVER_AT_BOOT], False)
+    assert (options['after_commands'], checked.get('after_commands')) == (use_official_driver, None)
     assert (second, checks, checked['disk_bus']) == ('win.virtio.qcow2', [REBOOT_WINDOWS, AUTOLOGIN_WINDOWS], 'virtio')
     assert disk.read_text() == 'installed None virtio'
     assert image_record.noted_disk_bus(disk) == 'virtio'
@@ -69,6 +71,7 @@ def test_windows_that_does_not_take_the_disk_stays_on_nvme(disk, failing):
     provisions = Provisions(lambda options: bool(options.get(failing)))
     _ready(disk, provisions)
     assert provisions.passes[-1][2].get('disk_bus') is None
+    assert provisions.passes[-1][2]['after_commands'] is use_official_driver
     assert disk.read_text() == 'installed None'
     assert image_record.noted_disk_bus(disk) is None
     assert {path.name for path in disk.parent.iterdir()} == {'win.qcow2'}
@@ -85,6 +88,7 @@ def test_other_systems_take_one_pass(disk, name):
     provisions = Provisions()
     _ready(disk, provisions, get_os_definition(name))
     assert len(provisions.passes) == 1
+    assert provisions.passes[0][2]['after_commands'] is not use_official_driver
 
 
 def test_the_disk_model_follows_the_bus():

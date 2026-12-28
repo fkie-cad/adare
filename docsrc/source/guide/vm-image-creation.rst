@@ -388,6 +388,10 @@ guest-agent channel, and over the agent
   driver, and then from virtio, where the checks run. The image record says
   ``disk_bus: virtio``. If Windows does not start this way, the image stays on
   NVMe, with a warning. Images built before stay on NVMe as well.
+* Windows on ARM also gets the graphics driver of the virtio-win project. The
+  one in the UTM guest tools can crash Windows when another virtio device is new
+  in the same start. If the swap fails, UTM's driver stays, with a warning.
+  Existing images are not changed.
 
 The guest is then shut down cleanly and the overlay flattened (and compressed)
 into the final disk. If the agent never answers or a check fails, ``vm create``
@@ -522,7 +526,7 @@ Each level is cumulative -- it includes everything from the levels below it.
 
 - **Linux** -- ``qemu-guest-agent``
 - **Windows x86_64** -- ``virtio-win-guest-tools.exe`` (VirtIO drivers, QGA, SPICE) + firewall rule for port 18765
-- **Windows ARM64 (UTM)** -- UTM guest tools + firewall rule for port 18765
+- **Windows ARM64 (UTM)** -- UTM guest tools, the graphics driver of virtio-win + firewall rule for port 18765
 
 **Conda vs. system Python is never a create-time choice.** The guest's Python stack is
 auto-detected at run time (a baked conda env is used if present, otherwise the system

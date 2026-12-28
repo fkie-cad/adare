@@ -75,6 +75,8 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   refused before the VM starts. Needs the new `adare-ntfs` package (`uv pip install ./adare-ntfs`, built with Rust).
 - New Windows images on ARM run from a virtio disk, so `dev` sessions on them can have checkpoints. The image build
   moves the finished disk from NVMe and notes it in the image record (`disk_bus`). Existing images run as before.
+- New Windows images on ARM use the graphics driver of the virtio-win project. The one in the UTM guest tools can crash
+  Windows when another virtio device is new in the same start. The screen also has the wanted size from the start.
 - Playbooks take `popups:`, a list of windows that may appear at any time and how to close them (`when`,
   `actions`, `max`). ADARE looks for them only when a step does not find its target, closes what is
   there and lets the step search again. The log and the result of the step say which rule ran.
