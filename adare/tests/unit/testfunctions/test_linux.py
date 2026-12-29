@@ -465,7 +465,8 @@ class TestLogEntryExists:
         log = tmp_path / "app.log"
         log.write_text("nothing here\n")
 
-        result = self._run(dst=str(log), content=f"x'; touch {marker}; echo '")
+        # as_posix: a Windows path's backslashes (C:\Users) would make the regex invalid.
+        result = self._run(dst=str(log), content=f"x'; touch {marker.as_posix()}; echo '")
 
         assert_test_failed(result)
         assert not marker.exists()
