@@ -154,6 +154,9 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   used by login and downloads, is now declared.
 
 ### Fixed
+- `pull` with a `dst` that ends with `/` saves into that folder under the file's own name. It created one file with the
+  folder's name, and the next pull replaced it. A pull that replaces the artifact of another file now logs a warning.
+- `pull` of several Windows files with a `dst` keeps only the file names, not the whole guest path as a name.
 - The guest's clock is set right after boot if it is off by more than two seconds. Windows guests on a host outside UTC
   ran hours ahead, so their timestamps were wrong. New Windows images read the hardware clock as UTC.
 - `vm create` and recipe builds could wait forever for a command in a Windows guest, or give up on it: an answer of the

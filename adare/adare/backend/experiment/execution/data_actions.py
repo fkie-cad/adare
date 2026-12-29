@@ -5,6 +5,7 @@ Includes: command, save_timestamp, save_variable, pull, and related helpers.
 """
 
 import logging
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -281,7 +282,11 @@ class DataActionsMixin(_Host):
                 log.info(f"Pull {file_idx}/{total_files}: {src_path} (mode: {effective_mode})")
 
                 # Determine destination path
-                dest_path = self._determine_dest_path(src_path, action.dst, artifacts_dir, total_files, file_idx)
+                dest_path = self._determine_dest_path(src_path, action.dst, artifacts_dir, total_files)
+                earlier = self._pulled.setdefault(dest_path, src_path)
+                if earlier != src_path:
+                    self._pulled[dest_path] = src_path
+                    log.warning(f"Pull of {src_path} replaces the artifact of {earlier}: both are saved as {dest_path}")
 
                 # Execute transfer based on mode
                 if effective_mode == 'websocket':
@@ -346,16 +351,14 @@ class DataActionsMixin(_Host):
         return await self.execute_pull(pull_action, parent_event_id=None, event_emitter=None)
 
     def _determine_dest_path(
-        self, src_path: str, custom_dst: str | None, artifacts_dir: Path, total_files: int, file_idx: int
+        self, src_path: str, custom_dst: str | None, artifacts_dir: Path, total_files: int
     ) -> Path:
         """Determine destination path for a file."""
-        if custom_dst and total_files == 1:
-            # Single file with custom destination
+        if custom_dst and (total_files > 1 or custom_dst.endswith('/')):
+            # A folder. The host's Path does not split a Windows path.
+            return artifacts_dir / custom_dst / re.split(r'[\\/]', src_path.rstrip('\\/'))[-1]
+        if custom_dst:
             return artifacts_dir / custom_dst
-        if custom_dst and total_files > 1:
-            # Multiple files with custom destination prefix
-            filename = Path(src_path).name
-            return artifacts_dir / custom_dst / filename
         # Preserve guest path structure
         guest_path = src_path
         if ':' in guest_path:  # Windows path

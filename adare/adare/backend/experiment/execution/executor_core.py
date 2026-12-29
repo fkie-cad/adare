@@ -46,6 +46,7 @@ class ActionsExecutorCore:
         self.experiment_run_directory = experiment_run_directory
         self.explicit_screenshot_counter = 0  # Counter for explicit screenshot actions
         self.custom_screenshot_counters = {}  # Track counters for custom screenshot names
+        self._pulled: dict[Path, str] = {}  # artifact -> guest path it was pulled from
 
         # Initialize GUI executor based on VM type and playbook settings
         from .gui_executor_factory import create_gui_executor, resolve_gui_execution_mode

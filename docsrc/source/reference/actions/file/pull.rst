@@ -73,7 +73,8 @@ Parameters
      - Source file/directory path(s) on VM (required)
    * - ``dst``
      - string
-     - Custom destination name in artifacts folder (optional)
+     - Custom destination name in artifacts folder (optional). With a ``/`` at the end,
+       or several ``src``, it is a folder that keeps the names of the files
    * - ``mode``
      - string
      - Transfer mode: ``hypervisor`` or ``websocket`` (default: ``hypervisor``)
