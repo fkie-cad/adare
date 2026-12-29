@@ -469,8 +469,8 @@ class DomainXMLBuilder:
         ``_add_network``'s Windows/bridge branch above, rather than extending the
         hardcoded netdev logic in ``_add_network_commandline``.
 
-        **Unverified**: see ``adare.hypervisor.qemu.libvirt_network`` -- this has
-        not been exercised against a live libvirt daemon in this session.
+        **Unverified and unused**: see ``adare.hypervisor.qemu.libvirt_network``. For Windows on ARM the card is a
+        new device, which can crash it: run the live test in ``test_windows_arm_devices.py`` before using this.
         """
         network_name = getattr(self._config, 'secondary_network_name', None)
         if not network_name:
