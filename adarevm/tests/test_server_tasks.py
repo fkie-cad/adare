@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import io
+import itertools
 import json
 import logging
 import tempfile
@@ -48,6 +49,7 @@ class Client:
     def __init__(self, ws):
         self.ws = ws
         self.results: dict[str, dict] = {}
+        self.ids = itertools.count()
 
     async def send(self, call_id: str, tool: str, **params):
         await self.ws.send(json.dumps({'type': 'tool_call', 'id': call_id, 'tool': tool, 'params': params}))
@@ -60,7 +62,7 @@ class Client:
         return self.results[call_id]
 
     async def call(self, tool: str, **params) -> dict:
-        call_id = f'{tool}-{time.monotonic_ns()}'
+        call_id = f'{tool}-{next(self.ids)}'  # no clock: on Windows it can give two calls the same id
         await self.send(call_id, tool, **params)
         message = await self.result(call_id)
         assert message['success'], message

@@ -46,6 +46,8 @@ KNOWN_DEVICES = {
     'virtio-keyboard-device',
     'virtio-net-pci pcie.0 0x1f',
 }
+# Linux hosts have always added a mouse, also while the image is built.
+HOST_DEVICES = {'Darwin': set(), 'Linux': {'input mouse'}}
 # channel and console sit on virtio-serial; the TPM is no PCI device, and only hosts with swtpm have it
 NOT_A_DEVICE = {'emulator', 'channel', 'console', 'graphics', 'tpm'}
 
@@ -88,12 +90,14 @@ def devices(xml: str) -> set[str]:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('host', HOST_DEVICES)
 @pytest.mark.parametrize('network', NETWORKS)
-def test_a_run_adds_no_device_that_is_new_to_windows_arm(network, monkeypatch):
+def test_a_run_adds_no_device_that_is_new_to_windows_arm(network, host, monkeypatch):
+    monkeypatch.setattr('platform.system', lambda: host)
     builder = 'adare.hypervisor.qemu.libvirt_xml_builder'
     monkeypatch.setattr(f'{builder}.find_ovmf_firmware', lambda *_: ('/tmp/code.fd', '/tmp/vars.fd'))
     monkeypatch.setattr(f'{builder}.create_nvram_for_vm', lambda *_: '/tmp/nvram.fd')
-    unknown = devices(domain_xml(network)) ^ KNOWN_DEVICES
+    unknown = devices(domain_xml(network)) ^ (KNOWN_DEVICES | HOST_DEVICES[host])
     assert not unknown, 'Windows on ARM can crash when it sets up a new device: run the live test in this file'
 
 

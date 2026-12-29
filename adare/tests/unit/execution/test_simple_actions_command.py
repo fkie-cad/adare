@@ -1,5 +1,6 @@
 import asyncio
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -79,6 +80,9 @@ class TestSimpleActionsExecutorCommand:
 def _guest_agent(monkeypatch):
     """A client whose tool calls reach the guest agent's own shell tool, run on this machine."""
     from adare.backend.experiment.websocket_client import AdareVMClient
+
+    # the agent is a package of its own that a host install does not have
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[4] / 'adarevm'))
     from adarevm.core.tools.system_tools import SystemToolsMixin
 
     agent = SystemToolsMixin.__new__(SystemToolsMixin)
