@@ -175,6 +175,24 @@ async def test_without_min_margin_close_runner_up_is_accepted(tmp_path, monkeypa
     assert match.coordinates == (10, 10)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("similarities", [[0.9999994, 1.0, 0.9999999], [1.0, 0.9999994, 0.9999999], [1.0, 1.0, 1.0]])
+async def test_of_equal_copies_the_top_left_one_is_clicked(tmp_path, monkeypatch, similarities, caplog):
+    result = {"locations": [[300, 80], [200, 50], [100, 80]], "similarities": similarities}
+    resolver = _resolver(tmp_path, monkeypatch, result)
+    match = await resolver.resolve_target(Target(image="btn.png"), SCREEN_B64)
+    assert match.coordinates == (200, 50)
+    assert "3 matches are equally good" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_better_match_wins_over_one_further_up(tmp_path, monkeypatch):
+    result = {"locations": [[10, 10], [100, 80]], "similarities": [0.99, 0.995]}
+    resolver = _resolver(tmp_path, monkeypatch, result)
+    match = await resolver.resolve_target(Target(image="btn.png"), SCREEN_B64)
+    assert match.coordinates == (100, 80)
+
+
 def test_min_margin_validated():
     with pytest.raises(ValueError):
         Target(image="x.png", min_margin=1.5)

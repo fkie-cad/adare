@@ -35,6 +35,9 @@ from adare.types.targets import Cell, ExactTextStrategy, default_strategy
 
 log = logging.getLogger(__name__)
 
+# Equal copies of an icon differ by about 0.000001, by rounding: what else is on the screen decides which is ahead
+EQUAL_CONFIDENCE = 0.001
+
 
 @dataclass
 class TargetMatch:
@@ -219,14 +222,15 @@ class MCPTargetResolver:
 
     @staticmethod
     def _select_by_best_confidence(matches, _strategy, _reference_coords):
-        """Select match with highest confidence score."""
+        """Select match with highest confidence score, the top left one of equal copies."""
         best_confidence = max(m.confidence for m in matches)
-        best_matches = [m for m in matches if m.confidence == best_confidence]
+        best_matches = [m for m in matches if best_confidence - m.confidence <= EQUAL_CONFIDENCE]
         if len(best_matches) > 1:
             log.warning(
-                f"BestConfidenceStrategy: {len(best_matches)} matches tied with confidence {best_confidence}, using first"
+                f"BestConfidenceStrategy: {len(best_matches)} matches are equally good "
+                f"(confidence {best_confidence:.3f}), using the top left one"
             )
-        return best_matches[0]
+        return min(best_matches, key=lambda m: (m.coordinates[1], m.coordinates[0]))
 
     @staticmethod
     def _select_by_closest_to(matches, strategy, reference_coords):

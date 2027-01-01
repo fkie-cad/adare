@@ -368,6 +368,10 @@ the position is covered or gone.
 - ``TopRightStrategy``, ``BottomLeftStrategy``, ``BottomRightStrategy``: Corner-based selection
 - ``LargestStrategy``, ``SmallestStrategy``: Select by bounding box area
 
+**Image without a strategy:** the best match is clicked. Of several equally good ones, such as the same
+icon in every row of a list, the top left one is clicked, and the log warns about it. Use a strategy
+to click another one.
+
 **Text without a strategy:** a line that is exactly the text wins over a longer line that contains it, so
 ``text: "Open"`` clicks *Open* and not *Open Recent* above it. Without such a line, any line that contains
 the text counts. Of several, the top left one is clicked, and the log warns about it. If only the exact
