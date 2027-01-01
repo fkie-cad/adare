@@ -163,6 +163,12 @@ def _detect(name: str) -> dict:
     return json.loads(json.dumps(found, default=float))
 
 
+def _first_copy(found: dict, place: list, similarity: float) -> list:
+    """The template stage returns one match; of equal copies of an icon, the processor's rounding picks it."""
+    copies = [p for p, sim, *_ in found['stages']['multiscale_template'] if abs(sim - similarity) < 1e-3]
+    return min(copies) if place in copies else place
+
+
 def _template_matches(found: dict) -> list[tuple]:
     """Matches of the template stages, without those that ORB or SIFT take part in."""
     result = found['result']
@@ -175,7 +181,10 @@ def _template_matches(found: dict) -> list[tuple]:
     ]
     for stage, stage_matches in found['stages'].items():
         if stage not in KEY_POINT_METHODS:
-            matches += [(stage, *place, *size, str(scale), sim) for place, sim, scale, size in stage_matches]
+            matches += [
+                (stage, *(_first_copy(found, place, sim) if stage == 'template' else place), *size, str(scale), sim)
+                for place, sim, scale, size in stage_matches
+            ]
     return sorted(matches)
 
 

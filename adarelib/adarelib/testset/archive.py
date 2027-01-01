@@ -669,7 +669,7 @@ def _decompress(path: str, fmt: str, chain: str, work: _Workdir, max_bytes: int)
             f"{chain} is a {fmt} archive; name a member after '{ARCHIVE_SEPARATOR}/' "
             f"(e.g. {chain}{ARCHIVE_SEPARATOR}/path/in/archive)"
         )
-    base = _safe_basename(chain.rsplit('/', 1)[-1] or 'content')
+    base = _safe_basename(re.split(r'[\\/]', chain)[-1] or 'content')
     stem, ext = os.path.splitext(base)
     if stem and ext.lower() in _DECOMPRESSED_EXT:
         base = stem + _DECOMPRESSED_EXT[ext.lower()]

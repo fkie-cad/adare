@@ -179,6 +179,15 @@ def test_single_file_compressed(tmp_path, work, ext, opener, fmt):
     assert 'decompressed content' in res.details[0]
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='a file name with backslashes; the test above covers Windows')
+def test_decompressed_windows_file_keeps_its_name(tmp_path, work):
+    path = f'{tmp_path}/C:\\Users\\me\\syslog.2.gz'
+    with gzip.open(path, 'wb') as f:
+        f.write(b'line')
+
+    assert os.path.basename(_resolve(f'{path}!', work).paths[0]) == 'syslog.2'
+
+
 def test_trailing_separator_on_tar_gz_gives_the_tar(tmp_path, work):
     archive = _tar(tmp_path / 'b.tar.gz', {'x': b'1'}, 'w:gz')
     res = _resolve(f'{archive}!', work)
