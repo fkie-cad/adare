@@ -35,7 +35,7 @@ from adare.types.targets import Cell, ExactTextStrategy, default_strategy
 
 log = logging.getLogger(__name__)
 
-# Equal copies of an icon differ by about 0.000001, by rounding: what else is on the screen decides which is ahead
+# Scores this close are the same: they differ by rounding, which depends on what else is on the screen
 EQUAL_CONFIDENCE = 0.001
 
 
@@ -49,6 +49,7 @@ class TargetMatch:
     region: tuple[int, int, int, int] | None = None  # x, y, width, height
     text: str | None = None  # Original text for text matches
     size: tuple[int, int] | None = None  # of the matched image on the screen
+    equal_to_best: bool = False  # shows the same picture as the best match
     found_by: str | None = None  # search method of the CV server (image matches)
     evidence: dict[str, Any] | None = None  # why this match was selected, for the run's record
 
@@ -224,13 +225,19 @@ class MCPTargetResolver:
     def _select_by_best_confidence(matches, _strategy, _reference_coords):
         """Select match with highest confidence score, the top left one of equal copies."""
         best_confidence = max(m.confidence for m in matches)
-        best_matches = [m for m in matches if best_confidence - m.confidence <= EQUAL_CONFIDENCE]
+        best_matches = MCPTargetResolver._equal_copies(matches)
         if len(best_matches) > 1:
             log.warning(
                 f"BestConfidenceStrategy: {len(best_matches)} matches are equally good "
                 f"(confidence {best_confidence:.3f}), using the top left one"
             )
         return min(best_matches, key=lambda m: (m.coordinates[1], m.coordinates[0]))
+
+    @staticmethod
+    def _equal_copies(matches: list[TargetMatch]) -> list[TargetMatch]:
+        """The best match, all that look the same and all with the same score."""
+        best_confidence = max(m.confidence for m in matches)
+        return [m for m in matches if m.equal_to_best or best_confidence - m.confidence <= EQUAL_CONFIDENCE]
 
     @staticmethod
     def _select_by_closest_to(matches, strategy, reference_coords):
@@ -522,6 +529,8 @@ class MCPTargetResolver:
         )
         for match, found_by in zip(matches, data.get("methods") or [], strict=False):
             match.found_by = found_by
+        for i in data.get("equal_to_best") or []:
+            matches[i].equal_to_best = True
 
         # Set default strategy if none provided
         if target.strategy is None:
@@ -532,6 +541,9 @@ class MCPTargetResolver:
             matches, target, reference_coords, target_desc, image_candidates=True
         )
         if selected and selected.evidence:
+            copies = len(self._equal_copies([m for m in matches if m.confidence >= self.confidence_floor]))
+            if copies > 1 and isinstance(target.strategy, BestConfidenceStrategy):
+                selected.evidence["equal_copies"] = copies
             selected.evidence["image_sha256"] = hashlib.sha256(base64.b64decode(icon_base64)).hexdigest()
         return selected
 

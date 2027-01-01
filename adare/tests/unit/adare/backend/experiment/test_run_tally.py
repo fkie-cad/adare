@@ -672,6 +672,27 @@ def test_multi_environment_summary_lists_inconclusive_runs():
     assert "Failed" not in message
 
 
+class TestAmbiguousTargets:
+    """Equal icons of which the playbook does not say which one: named in the summary, verdict untouched."""
+
+    def test_each_image_is_listed_once_with_its_most_copies(self, project_session):
+        from itertools import count
+
+        counter = count(1)
+        for group, image, copies in (('a', 'bin.png', 2), ('b', 'bin.png', 3), ('c', 'ok.png', None)):
+            match = {'similarity': 1.0} | ({'equal_copies': copies} if copies else {})
+            data = {'sequence_order': -1, 'target_info': {'image': image}, 'match': match}
+            _add_action_event(
+                project_session, counter, group_id=group, specific='find_complete', success=True, extra=data
+            )
+        project_session.commit()
+        tally = build_tally([*load_event_rows(project_session, RUN), *make_action('click', 'click')])
+        assert tally.ambiguous_targets == (('bin.png', 3),)
+        assert tally.all_passed and tally.total_actions == 1
+        message = TestSummaryLine._summary(tally, success=True)
+        assert "[bold yellow]bin.png[/bold yellow] was on the screen 3 times, the top left one was used" in message
+
+
 class TestUnchangedEffects:
     """GUI actions that changed nothing on screen: counted and shown, verdict untouched."""
 

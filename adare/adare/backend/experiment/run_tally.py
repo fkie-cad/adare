@@ -93,6 +93,8 @@ class EventRow:
     loop_actions_executed: int | None = None
     stopped_execution: bool = False  # a ``stop:`` action whose condition was met
     effect: str | None = None  # automatic effect check of a GUI action (changed | unchanged | ...)
+    target: str | None = None  # the image that a find step searched
+    equal_copies: int | None = None  # a find step had to choose between so many equal places
 
     @property
     def is_complete(self) -> bool:
@@ -140,6 +142,8 @@ class ExperimentTally:
     nested_tests: int = 0
     # GUI actions whose automatic effect check saw no screen change (evidence screenshots kept)
     unchanged_actions: int = 0
+    # Images that were on the screen several times while the playbook did not say which one: (image, most copies)
+    ambiguous_targets: tuple[tuple[str, int], ...] = ()
     # Names of the experiment's tests that have no event in this run (the stored verdict is then TEST_MISSING)
     tests_not_run: tuple[str, ...] = ()
 
@@ -205,7 +209,10 @@ class _Counter:
 def build_tally(rows: Iterable[EventRow]) -> ExperimentTally:
     """Aggregate event rows into an :class:`ExperimentTally`."""
     groups: dict[str, list[EventRow]] = {}
+    ambiguous: dict[str, int] = {}
     for row in rows:
+        if row.target and row.equal_copies:
+            ambiguous[row.target] = max(row.equal_copies, ambiguous.get(row.target, 0))
         if row.sequence_order == INTERNAL_STEP_SEQUENCE:
             continue
         groups.setdefault(row.group_id, []).append(row)
@@ -267,6 +274,7 @@ def build_tally(rows: Iterable[EventRow]) -> ExperimentTally:
         top_level_tests=tests.top_level,
         nested_tests=tests.nested,
         unchanged_actions=unchanged,
+        ambiguous_targets=tuple(ambiguous.items()),
         loops=tuple(loops),
     )
 
@@ -320,6 +328,9 @@ def load_event_rows(session, experiment_run_ulid: str) -> list[EventRow]:
     action_events = session.query(ActionEvent).filter(ActionEvent.experiment_run_id == experiment_run_ulid).all()
     for event in action_events:
         data = _parse_action_data(event.action_data)
+        target, match = (
+            value if isinstance(value, dict) else {} for value in (data.get('target_info'), data.get('match'))
+        )
         rows.append(
             EventRow(
                 group_id=event.event_group_id or event.action_id or event.id,
@@ -333,6 +344,8 @@ def load_event_rows(session, experiment_run_ulid: str) -> list[EventRow]:
                 loop_actions_executed=_coerce_int(data.get('actions_executed')),
                 stopped_execution=data.get('stopped_execution') is True,
                 effect=data.get('effect') if isinstance(data.get('effect'), str) else None,
+                target=target.get('image') or target.get('icon'),
+                equal_copies=_coerce_int(match.get('equal_copies')),
             )
         )
 

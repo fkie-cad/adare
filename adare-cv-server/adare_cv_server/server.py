@@ -24,6 +24,7 @@ from .constants import (
     OCRProfiles,
     VerifiedSearchConstants,
 )
+from .copies import add_equal_copies
 from .exceptions import FeatureMatchingError, ImageDecodingError, OCRProcessingError
 from .feature_matching import CannyEdgeMatcher, MultiScaleTemplateMatcher, ORBMatcher, SIFTMatcher, TemplateMatcher
 from .image_processing import (
@@ -229,6 +230,8 @@ async def find_icon(
     All applicable methods run and results are aggregated using weighted confidences.
     Global NMS removes cross-method duplicates.
 
+    ``equal_to_best`` has the indices of the best match and of all places that show the same picture.
+
     With ``ADARE_ICON_SEARCH=verified`` one search with a check at full resolution replaces
     these stages (see verified_search.py), and the options of the stages have no effect.
     """
@@ -288,18 +291,16 @@ def _find_icon_verified(
 ) -> dict[str, Any]:
     """:func:`find_icon` with the verified search (runs in a worker thread)."""
     try:
-        found = verified_search.find_icon(
-            base64.b64decode(screenshot_base64),
-            ImageDecoder.preprocess_icon(base64.b64decode(icon_base64)),
-            max(threshold, VerifiedSearchConstants.THRESHOLD),
-        )
+        images = base64.b64decode(screenshot_base64), ImageDecoder.preprocess_icon(base64.b64decode(icon_base64))
+        found = verified_search.find_icon(*images, max(threshold, VerifiedSearchConstants.THRESHOLD))
+        screenshot, _, mask = ImageDecoder.decode_images_with_alpha(*images)
     except (ImageDecodingError, cv2.error, ValueError) as e:  # ValueError: also invalid base64
         log.error(f"Icon search failed: {e}")
         return {"error": f"Icon search failed: {e}", "locations": [], "similarities": [], "method_used": "error"}
     if max_results:
         for key in ('locations', 'similarities', 'methods', 'contributing_methods', 'sizes'):
             found[key] = found[key][:max_results]
-    return _with_offset(found, offset_x, offset_y)
+    return _with_offset(add_equal_copies(found, screenshot, mask), offset_x, offset_y)
 
 
 class Stage(NamedTuple):
@@ -457,6 +458,7 @@ def _find_icon_sync(
             aggregated = _aggregate_matches(all_matches, max_results, icon_size)
 
             log.info(f"Final result: {len(aggregated['locations'])} unique matches after aggregation")
+            aggregated = add_equal_copies(aggregated, screenshot_img, icon_mask)
             return _with_offset(aggregated, offset_x, offset_y)
         log.info("No matches from any method")
         return {

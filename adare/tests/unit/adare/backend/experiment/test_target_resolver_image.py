@@ -186,6 +186,25 @@ async def test_of_equal_copies_the_top_left_one_is_clicked(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_copy_with_a_lower_score_is_still_a_copy(tmp_path, monkeypatch):
+    """Another search method found it, so its score has another weight. The server compared the pictures."""
+    places = {"locations": [[300, 80], [50, 20], [200, 50]], "similarities": [1.0, 0.96, 0.95]}
+    resolver = _resolver(tmp_path, monkeypatch, {**places, "equal_to_best": [0, 2]})
+    match = await resolver.resolve_target(Target(image="btn.png"), SCREEN_B64)
+    assert match.coordinates == (200, 50)
+    assert match.evidence["equal_copies"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_strategy_that_names_the_copy_is_not_ambiguous(tmp_path, monkeypatch):
+    places = {"locations": [[300, 80], [200, 50]], "similarities": [1.0, 1.0], "equal_to_best": [0, 1]}
+    resolver = _resolver(tmp_path, monkeypatch, places)
+    match = await resolver.resolve_target(Target(image="btn.png", strategy=SweepStrategy(index=2)), SCREEN_B64)
+    assert match.coordinates == (300, 80)
+    assert "equal_copies" not in match.evidence
+
+
+@pytest.mark.asyncio
 async def test_a_better_match_wins_over_one_further_up(tmp_path, monkeypatch):
     result = {"locations": [[10, 10], [100, 80]], "similarities": [0.99, 0.995]}
     resolver = _resolver(tmp_path, monkeypatch, result)

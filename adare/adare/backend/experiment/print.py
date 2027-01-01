@@ -556,6 +556,12 @@ class ExperimentFlowConsole:
                 "[dim](reporting/screenshots/effect_unchanged_*.webp)[/dim]"
             )
 
+        for image, copies in getattr(breakdown, 'ambiguous_targets', ()):
+            summary_parts.append(
+                f"{indent}⚠️  [bold yellow]{escape(image)}[/bold yellow] was on the screen {copies} times, "
+                "the top left one was used [dim](name one with a strategy)[/dim]"
+            )
+
         # Environment post-setup steps that failed but are allow_failure: the run went on
         for warning in postsetup_warnings:
             summary_parts.append(f"{indent}⚠️  [bold yellow]{escape(warning)}[/bold yellow]")

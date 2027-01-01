@@ -49,6 +49,8 @@ def get_target_info(target) -> dict[str, Any] | None:
     info = {}
     if hasattr(target, 'image') and target.image:
         info['image'] = target.image
+    if getattr(target, 'icon', None):
+        info['icon'] = target.icon
     if hasattr(target, 'text') and target.text:
         info['text'] = target.text
     if hasattr(target, 'position') and target.position:

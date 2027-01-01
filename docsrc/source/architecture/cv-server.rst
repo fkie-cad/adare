@@ -120,13 +120,24 @@ searches on drawn screens whose correct answers are known:
 
 Counts are comparable between computers, times are not, so only counts can fail.
 
+Equal Icons
+-----------
+
+If the best match is on the screen several times, ``equal_to_best`` lists all places that show the same
+picture. The scores cannot tell this: rounding makes them differ, and so do the weights of the methods. So
+the places are compared pixel by pixel, without the transparent parts of the icon and with up to 2 pixels of
+shift. They are equal if no 3x3 pixels differ by more than 8 of 255 gray levels on average, which is less
+than can be seen. An icon with another badge or a dimmed one is a different picture.
+
 What a Run Records
 ------------------
 
 Each click on an image or text keeps how its target was found, in the action's
 result and in the forensic log (``match``): ``similarity``, ``found_by`` (the search
 method), the ``size`` on the screen, the number of ``candidates``, the similarity of
-the ``runner_up`` and the ``image_sha256`` of the image that was searched.
+the ``runner_up`` and the ``image_sha256`` of the image that was searched. If the image was on the screen
+several times and the playbook has no strategy, ``equal_copies`` has the number, and the summary of the run
+names the image.
 
 
 Text Detection

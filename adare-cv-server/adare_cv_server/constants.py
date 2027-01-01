@@ -107,6 +107,14 @@ class CVConstants:
     SIFT_NORMALIZATION_THRESHOLD = 20.0  # 20+ matches = 1.0 confidence
 
 
+class CopyConstants:
+    """When two places show the same picture (copies.py)."""
+
+    DIFFERENCE = 8.0  # Gray levels (0-255) that any 3x3 pixels may differ on average: less than can be seen
+    SHIFT = 2  # Pixels by which a match may be off
+    MIN_PIXELS = 25  # Below it, the border of the icon is compared too
+
+
 class VerifiedSearchConstants:
     """Icon search with a check at full resolution (verified_search.py)."""
 

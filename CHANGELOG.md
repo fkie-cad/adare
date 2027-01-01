@@ -154,8 +154,9 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   used by login and downloads, is now declared.
 
 ### Fixed
-- **Of several equal icons, always the top left one is clicked** (adare), as with texts. Rounding used to
-  decide, so a change elsewhere on the screen, such as the clock, could move the click to another copy.
+- **Of several equal icons, always the top left one is clicked** (adare, adare-cv-server), as with texts.
+  Rounding used to decide, so a change elsewhere on the screen, such as the clock, could move the click to
+  another copy. The places are now compared as pictures, and the run summary names such an image.
 - **A decompressed file keeps its name in Windows guests** (adarelib): `dst: C:\logs\app.log.gz!` was
   unpacked under a name made of the whole path (`C__logs_app.log`).
 - `pull` with a `dst` that ends with `/` saves into that folder under the file's own name. It created one file with the

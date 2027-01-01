@@ -152,6 +152,7 @@ def _detect(name: str) -> dict:
     if name != 'icon larger than screen':  # matchTemplate raises, which the pipeline handles
         stages['template'] = TemplateMatcher.find_icon_locations(shot, png, icon_mask=mask)
     result = server._find_icon_sync(base64.b64encode(icon).decode(), base64.b64encode(shot).decode(), 7, 3)
+    result.pop('equal_to_best', None)  # test_copies.py
     result['contributing_methods'] = [sorted(methods) for methods in result['contributing_methods']]
     found = {
         'result': result,
