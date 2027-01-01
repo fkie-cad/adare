@@ -6,6 +6,7 @@ import threading
 
 import cv2
 import numpy as np
+import pytest
 from adare_cv_server import image_processing, server
 from adare_cv_server.image_processing import ImageDecoder, shared_decodes
 
@@ -25,16 +26,19 @@ def _icon_and_screenshot() -> tuple[bytes, bytes]:
     return _png(icon), _png(screenshot)
 
 
-def test_find_icon_locates_the_icon_off_the_event_loop(monkeypatch):
+@pytest.mark.parametrize(('selected', 'name'), [('verified', '_find_icon_verified'), ('stages', '_find_icon_sync')])
+def test_find_icon_locates_the_icon_off_the_event_loop(monkeypatch, selected, name):
+    monkeypatch.setenv('ADARE_ICON_SEARCH', selected)
+    server._icon_cache.clear()
     icon, screenshot = _icon_and_screenshot()
     threads = []
-    real = server._find_icon_sync
+    real = getattr(server, name)
 
     def spy(*args, **kwargs):
         threads.append(threading.current_thread())
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(server, '_find_icon_sync', spy)
+    monkeypatch.setattr(server, name, spy)
     find_icon = getattr(server.find_icon, 'fn', server.find_icon)  # FastMCP tool wraps the function
 
     result = asyncio.run(

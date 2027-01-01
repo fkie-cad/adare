@@ -257,3 +257,9 @@ async def test_a_click_records_how_its_target_was_found(tmp_path, monkeypatch):
     resolver.mcp_client.call_tool = AsyncMock(return_value={'locations': []})
     result = await executor.execute_action_with_steps(action, AsyncMock())
     assert not result.success and executor.last_evidence is None
+    assert 'Most similar' not in result.message
+
+    near_miss = {'location': [392, 578], 'similarity': 0.757, 'size': [31, 27]}
+    resolver.mcp_client.call_tool = AsyncMock(return_value={'locations': [], 'near_miss': near_miss})
+    result = await executor.execute_action_with_steps(action, AsyncMock())
+    assert not result.success and 'Most similar: 76% at (392, 578)' in result.message

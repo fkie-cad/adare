@@ -12,17 +12,16 @@ Framework for detecting forensic artifact changes across OS/software versions us
 
 ## CV Server
 
-`find_icon` runs independent stages at the same time and merges their matches: Canny edges and
-grayscale template, both over scales 0.1-10x; ORB (textured icons only, decided by Laplacian
-variance); SIFT; template at 1.0x. Each similarity is multiplied by the method weight
-(`CVConstants.METHOD_WEIGHTS`), then a global NMS (IoU 0.5) removes duplicates; ties depend on
-stage order. The result has locations, similarities, sizes, primary and contributing methods.
+`find_icon` suggests places on a reduced screenshot and compares each in color at full resolution
+(`verified_search.py`, hit from 0.9). If nothing is found, `near_miss` names the most similar place.
+`copies.py` marks places that show the same picture; the host clicks the top left one. The former search
+(Canny, template, ORB, SIFT stages, weighted and merged) still runs with `ADARE_ICON_SEARCH=stages`.
 
-- Typical time on 1080p frames: 0.3 s for opaque icons, 1.2 s for icons with an alpha channel.
+- `make bench` counts right and wrong clicks of both searches on drawn screens and measures the time.
 - Threads: `ADARE_CV_THREADS`, `ADARE_CV_MAX_THREADS`, `ADARE_CV_PARALLEL_STAGES`.
-- Code (`adare-cv-server/`): `server.py` (stages, aggregation), `feature_matching.py` (matchers),
-  `scale_search.py` (scales, threads), `result_cache.py`.
-- `tests/test_find_icon_golden.py` pins the results: re-record only for an intended change.
+- Code (`adare-cv-server/`): `server.py` (tools, stages), `verified_search.py`, `copies.py`,
+  `feature_matching.py` (matchers of the stages), `scale_search.py` (scales, threads), `result_cache.py`.
+- `tests/test_find_icon_golden.py` pins the results of the stages: re-record only for an intended change.
 - A failed search raises `TargetResolutionError` on the host; it never counts as "not found".
 
 ## Playbook Execution Model

@@ -93,7 +93,7 @@ How it works
    variant as a PNG. Windows itself picks the version-correct DLL/index — ADARE
    maintains **no** per-version icon table.
 #. The PNG is written to the local cache and matched by the existing CV
-   ``find_icon`` cascade (template → SIFT → ORB), which is already
+   ``find_icon`` search, which is already
    scale-invariant.
 #. On a **cache hit**, the cached PNG is reused with no round-trip to the target.
 

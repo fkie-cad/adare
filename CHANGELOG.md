@@ -39,6 +39,13 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
 ## [Unreleased]
 
 ### Breaking
+- **Icons are found with a new search that does not click lookalikes** (adare-cv-server). It checks every hit
+  at full resolution, tells apart icons that differ in a badge only, and finds symbols of one color in any
+  theme. On 80 recorded searches it clicked no wrong place (before: 40) and 42 right ones (before: 33). A
+  playbook whose image no longer looks like the icon now stops instead of clicking something else; the error
+  and `adare runs report` name the most similar place, so that you can take a new crop.
+  `adare-cv-server/scripts/icon_search_compare.py` shows what changes for your runs, and
+  `ADARE_ICON_SEARCH=stages` brings the old search back.
 - **A failed post-setup step fails the run** (adare). A step in an environment's
   `postsetupinstallations` that exits non-zero, times out or loses its transport stops the setup:
   stage and run end FAILED with a message naming the step, exit code, duration and the last 20
@@ -108,10 +115,6 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
 - `make smoke-live DESKTOP=1` also checks screen tests, background commands, loops and `stop:` in
   parallel runs on a real VM.
 
-- `ADARE_ICON_SEARCH=verified` selects a new icon search (off by default, it changes clicks). It
-  checks every hit at full resolution, tells apart icons that differ in a badge only, finds symbols of
-  one color in any theme and sizes between the old steps, and names the most similar place when it
-  finds nothing. `adare-cv-server/scripts/icon_search_compare.py` shows what it changes for your runs.
 - `adare dev record`: work in a QEMU VM yourself and get a playbook that finds its targets and waits by itself.
   It is replayed three times and rated; `--from` converts a recording again. It replaces recorder code that no
   command reached and that could not read the log of current QEMU versions.

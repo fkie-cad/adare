@@ -153,9 +153,11 @@ def test_html_shows_the_screen_of_a_failed_step(tmp_path):
     cv2.imwrite(str(tmp_path / 'reporting/failure/a02_last_search.png'), np.zeros((1080, 1920, 3), np.uint8))
     run = Recorder()
     run.step(click(), 0, 'a')
-    run.step(click(), 1, 'b', success=False)
+    near_miss = {'location': [960, 270], 'similarity': 0.81}
+    run.step(click(), 1, 'b', success=False, search={'found': False, 'near_miss': near_miss})
     page = as_html('run', '', build_steps(run.events), tmp_path)
     assert page.count('the screen at that moment') == 1
+    assert 'most similar (81%) is the place at (960, 270)' in page and 'left:50.00%;top:25.00%' in page
 
 
 def test_the_forensic_log_tells_start_from_end_and_uses_milliseconds():

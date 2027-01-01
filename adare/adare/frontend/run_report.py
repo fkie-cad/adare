@@ -16,7 +16,10 @@ MARKS = {True: '✓', False: '✗'}
 def describe(search: Search) -> str:
     """What was found and why this place, in one sentence."""
     if not search.found:
-        return f'{search.target}: not found'
+        if not (near_miss := search.match.get('near_miss')):
+            return f'{search.target}: not found'
+        (x, y), similarity = near_miss['location'], near_miss['similarity']
+        return f'{search.target}: not found, most similar ({similarity:.0%}) is the place at ({x}, {y})'
     x, y = search.coordinates or ('?', '?')
     parts = [f'{search.target}: found at ({x}, {y})']
     match = search.match
@@ -143,9 +146,7 @@ def _picture(step: Step, run_dir: Path | None) -> str:
     width, height = picture['view']
     views = 2 if picture.get('after') else 1
     rings = ''.join(
-        f'<i style="left:{(x + width * view) / (width * views):.2%};top:{y / height:.2%}"></i>'
-        for view in range(views)
-        for x, y in picture['points']
+        _ring((x + width * view) / (width * views), y / height) for view in range(views) for x, y in picture['points']
     )
     names = ''.join(f'<span>{name}</span>' for name in ('before', 'after')[:views])
     return (
@@ -164,7 +165,10 @@ def _read(run_dir: Path, name: str) -> bytes | None:
 
 
 def _whole_screen(step: Step, run_dir: Path) -> str:
-    """The screenshot that a run keeps of a failed or ineffective step (see failure_evidence), made smaller."""
+    """The screenshot that a run keeps of a failed or ineffective step (see failure_evidence), made smaller.
+
+    If the step did not find its image, a ring shows the most similar place.
+    """
     names = [step.effect_info.get('evidence')]
     if not step.ok and step.index is not None:
         names += [f'reporting/failure/a{step.index + 1:02d}_{name}.png' for name in ('last_search', 'screen')]
@@ -176,7 +180,16 @@ def _whole_screen(step: Step, run_dir: Path) -> str:
     except ValueError:
         return ''
     small = base64.b64encode(encode_webp(shrink(image, SCREEN_WIDTH), 60)).decode()
+    near_miss = step.searches[-1].match.get('near_miss') if step.searches else None
+    ring = (
+        _ring(near_miss['location'][0] / image.shape[1], near_miss['location'][1] / image.shape[0]) if near_miss else ''
+    )
     return (
         f'<div class="pic" style="width:{SCREEN_WIDTH}px"><img alt="Screen after the step" '
-        f'src="data:image/webp;base64,{small}"></div><div class="caps">the screen at that moment</div>'
+        f'src="data:image/webp;base64,{small}">{ring}</div><div class="caps">the screen at that moment</div>'
     )
+
+
+def _ring(x: float, y: float) -> str:
+    """A ring on a picture, at parts of its width and height."""
+    return f'<i style="left:{x:.2%};top:{y:.2%}"></i>'

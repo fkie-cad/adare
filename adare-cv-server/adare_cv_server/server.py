@@ -232,8 +232,8 @@ async def find_icon(
 
     ``equal_to_best`` has the indices of the best match and of all places that show the same picture.
 
-    With ``ADARE_ICON_SEARCH=verified`` one search with a check at full resolution replaces
-    these stages (see verified_search.py), and the options of the stages have no effect.
+    These stages run only with ``ADARE_ICON_SEARCH=stages``. The default is one search with a check at
+    full resolution (see verified_search.py), for which the options of the stages have no effect.
     """
     params = (
         threshold,
@@ -272,8 +272,8 @@ def _with_offset(result: dict[str, Any], offset_x: int, offset_y: int) -> dict[s
 
 
 def _uses_verified_search() -> bool:
-    """Whether ``ADARE_ICON_SEARCH`` selects the search of :mod:`verified_search` instead of the stages."""
-    selected = os.environ.get('ADARE_ICON_SEARCH') or 'stages'
+    """Whether to use the search of :mod:`verified_search` (default) or the stages (``ADARE_ICON_SEARCH=stages``)."""
+    selected = os.environ.get('ADARE_ICON_SEARCH') or 'verified'
     if selected not in ('stages', 'verified'):
         raise ValueError(f"ADARE_ICON_SEARCH must be 'stages' or 'verified', not '{selected}'")
     return selected == 'verified'

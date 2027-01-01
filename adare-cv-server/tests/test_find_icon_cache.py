@@ -26,7 +26,7 @@ def searches(monkeypatch):
         result = {'locations': [(1, 2)], 'similarities': [0.9]}
 
     ran = Searches()
-    monkeypatch.setattr(server, '_find_icon_sync', lambda *args: ran.append(args) or dict(ran.result))
+    monkeypatch.setattr(server, '_find_icon_verified', lambda *args: ran.append(args) or dict(ran.result))
     server._icon_cache.clear()
     yield ran
     server._icon_cache.clear()

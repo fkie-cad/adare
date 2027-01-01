@@ -133,6 +133,8 @@ class MCPTargetResolver:
         self._vm_client = vm_client
         self.os_key = os_key
         self._icon_library = None  # lazily constructed IconLibrary
+        # Where the last search saw something similar but not the same image; None if it found it, or nothing
+        self.last_near_miss: dict[str, Any] | None = None
 
     def set_vm_client(self, vm_client) -> None:
         """Update the WebSocket client used for icon extraction (reconnect)."""
@@ -368,6 +370,7 @@ class MCPTargetResolver:
             TargetResolutionError: If the screenshot could not be searched
             FileNotFoundError: If the image file of the target does not exist
         """
+        self.last_near_miss = None
         reference_coords = None
 
         # Handle ClosestToStrategy with target reference
@@ -521,7 +524,8 @@ class MCPTargetResolver:
         )
         locations = data.get("locations", [])
         if not locations:
-            log.warning(f"No match for {target_desc}{self._describe_near_miss(data)}")
+            self.last_near_miss = data.get("near_miss")
+            log.warning(f"No match for {target_desc}{self.describe_near_miss()}")
             return None
 
         matches = self._build_image_matches(
@@ -547,10 +551,9 @@ class MCPTargetResolver:
             selected.evidence["image_sha256"] = hashlib.sha256(base64.b64decode(icon_base64)).hexdigest()
         return selected
 
-    @staticmethod
-    def _describe_near_miss(data: dict[str, Any]) -> str:
+    def describe_near_miss(self) -> str:
         """Where something similar is shown, for the message that nothing was found."""
-        near_miss = data.get("near_miss")
+        near_miss = self.last_near_miss
         if not near_miss:
             return ""
         x, y = near_miss["location"]

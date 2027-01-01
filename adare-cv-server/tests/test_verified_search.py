@@ -1,4 +1,4 @@
-"""The icon search that checks every hit at full resolution (ADARE_ICON_SEARCH=verified)."""
+"""The icon search that checks every hit at full resolution (the default)."""
 
 import asyncio
 import base64
@@ -177,7 +177,8 @@ def search(monkeypatch):
 def test_the_environment_selects_the_search(search):
     """Same screenshot and icon: the cache must not answer with the result of the other search."""
     assert search('verified')['method_used'] == 'verified'
-    assert search('')['method_used'] != 'verified'
+    assert search('')['method_used'] == 'verified'
+    assert search('stages')['method_used'] != 'verified'
     with pytest.raises(ValueError, match='ADARE_ICON_SEARCH'):
         search('verfied')
 

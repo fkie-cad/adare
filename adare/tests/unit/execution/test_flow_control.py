@@ -403,7 +403,7 @@ class Screen:
         self.executor.clock.probe = AsyncMock(return_value=None)
         self.resolution = self.executor.target_resolution
         self.resolution.get_current_screenshot_with_path = self._screenshot
-        resolver = SimpleNamespace(resolve_target=self._resolve)
+        resolver = SimpleNamespace(resolve_target=self._resolve, describe_near_miss=lambda: '. Most similar: 81%')
         self.resolution.target_resolver = self.executor.machines[None].target_resolver = resolver
 
     async def _screenshot(self, action_context=None):
@@ -461,7 +461,7 @@ class TestWaitUntil:
         view = screen()
         result = await view.wait(exists('OK'))
         assert not result.success
-        assert 'Timeout' in result.message
+        assert 'Timeout' in result.message and result.message.endswith('Most similar: 81%')
         assert view.clock.sleeps == [3, 3, 3, 1]  # the last one is cut to what is left
         assert result.data == {'screenshot_path': '/5.png'}
 

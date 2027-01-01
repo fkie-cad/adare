@@ -377,6 +377,8 @@ class TargetResolutionExecutor:
 
             if self.last_evidence:
                 data['match'] = self.last_evidence
+            elif not match and self.target_resolver.last_near_miss:
+                data['match'] = {'near_miss': self.target_resolver.last_near_miss}
 
             find_result = ActionResult(
                 success=success,
@@ -402,7 +404,8 @@ class TargetResolutionExecutor:
                 action.target, parent_action_id, event_emitter, action_context=action_context
             )
             if not coords:
-                return ActionResult(success=False, message=f"Could not resolve target: {action.target}")
+                hint = self.target_resolver.describe_near_miss()
+                return ActionResult(success=False, message=f"Could not resolve target: {action.target}{hint}")
 
             x, y = int(coords[0]), int(coords[1])
 

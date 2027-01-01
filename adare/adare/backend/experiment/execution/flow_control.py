@@ -359,9 +359,8 @@ class FlowControlExecutor:
             log.error(f"Loop action failed: {e}", exc_info=True)
             return ActionResult(success=False, message=str(e))
 
-    @staticmethod
     def _wait_until_timeout_result(
-        action: WaitUntilAction, start_time: float, check_count: int, last_screenshot_path: str | None
+        self, action: WaitUntilAction, start_time: float, check_count: int, last_screenshot_path: str | None
     ) -> ActionResult | None:
         """Return a timeout ActionResult if action.timeout has elapsed, else None.
 
@@ -382,7 +381,8 @@ class FlowControlExecutor:
                 data['screenshot_path'] = last_screenshot_path
             return ActionResult(
                 success=False,
-                message=f"Timeout waiting for condition after {elapsed_time:.1f}s ({check_count} checks)",
+                message=f"Timeout waiting for condition after {elapsed_time:.1f}s ({check_count} checks)"
+                + self.target_resolution.target_resolver.describe_near_miss(),
                 execution_time=elapsed_time,
                 data=data if data else None,
             )

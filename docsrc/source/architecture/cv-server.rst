@@ -37,8 +37,39 @@ Four MCP tools are registered:
 Detection Methods
 =================
 
-Icon detection (``find_icon``) runs several independent stages at the same time
-and merges their matches. A stage that fails does not affect the others.
+Icon detection (``find_icon``) compares every place it suggests at full resolution
+before it counts as found (``adare_cv_server.verified_search``):
+
+1. The icon decides what is compared: the whole picture, only its opaque pixels
+   if it has transparent ones, or only its shape if it has a single color. Such
+   symbols are found in any color of the theme.
+2. The original size is searched first. If it is not an exact match, sizes 6%
+   apart are compared on a reduced screenshot (0.4-3x for a crop, 0.05-4x for an
+   icon file). This only suggests places.
+3. Each suggested place is compared in color at full resolution, with its size
+   tuned to the pixel. From a similarity of 0.9 the icon counts as found.
+4. A changed border, such as a focus frame, is forgiven. A different detail, such
+   as another badge on the same icon, is not.
+
+If nothing is found, the result names the most similar place (``near_miss``), and
+the error of the step and ``adare runs report`` say so. If that place is the icon,
+it looks different in this version of the software: take a new crop. It is not
+clicked, because at this similarity right and wrong places cannot be told apart.
+
+The number of CPU cores and threads changes the time of a search, not its result.
+
+``adare-cv-server/scripts/icon_search_compare.py`` runs both searches on the
+screenshots of recorded runs and draws every click that would change.
+
+Former search (stages)
+----------------------
+
+``ADARE_ICON_SEARCH=stages``, set where the CV server runs, brings back the search
+that was the default up to adare 0.1.2. It finds more, but also clicks wrong places:
+on 80 recorded searches it was right 33 times and wrong 40 times, the current search
+42 times and never. Use it to repeat an old run as it was.
+
+It runs several independent stages at the same time and merges their matches. A stage that fails does not affect the others.
 
 .. list-table:: Stages
    :header-rows: 1
@@ -70,34 +101,6 @@ similarities, box sizes and the methods that found each location.
 
 The matchers are in ``adare_cv_server.feature_matching``, the stages and the
 merging in ``adare_cv_server.server``.
-
-Verified search (experimental)
-------------------------------
-
-``ADARE_ICON_SEARCH=verified`` replaces the stages with one search
-(``adare_cv_server.verified_search``). It is off by default because it changes
-where a run clicks.
-
-1. The icon decides what is compared: the whole picture, only its opaque pixels
-   if it has transparent ones, or only its shape if it has a single color. Such
-   symbols are found in any color of the theme; the stages cannot find them.
-2. The original size is searched first. If it is not an exact match, sizes 6%
-   apart are compared on a reduced screenshot (0.4-3x for a crop, 0.05-4x for an
-   icon file). This only suggests places.
-3. Each suggested place is compared in color at full resolution, with its size
-   tuned to the pixel. From a similarity of 0.9 the icon counts as found.
-4. A changed border, such as a focus frame, is forgiven. A different detail, such
-   as another badge on the same icon, is not.
-
-If nothing is found, the result names the most similar place (``near_miss``), and
-the run log says so. If that place is the icon, it looks different in this
-version of the software: take a new crop. It is not clicked, because at this
-similarity right and wrong places cannot be told apart.
-
-The number of CPU cores and threads changes the time of a search, not its result.
-
-``adare-cv-server/scripts/icon_search_compare.py`` runs both searches on the
-screenshots of recorded runs and draws every click that would change.
 
 Benchmark
 ---------
