@@ -21,6 +21,8 @@ from adarelib.constants import StatusEnum
 CLOSE_CALL = 0.02
 #: Below it, what was found does not look much like the image
 WEAK_MATCH = 0.8
+#: What a target can be, in the order in which it is named
+TARGET_KEYS = ('image', 'icon', 'text', 'cell', 'position')
 #: The search and the input of a step, which are events of their own
 SEARCH, INPUT = 'FindActionCompleteEvent', 'ExecuteActionCompleteEvent'
 
@@ -42,6 +44,9 @@ class Search:
         similarity, runner_up = self.match.get('similarity'), self.match.get('runner_up')
         if copies := self.match.get('equal_copies'):
             found.append(f'{self.target} was on the screen {copies} times, the top left one was used')
+        equal_text = runner_up is not None and similarity is not None and similarity - runner_up < CLOSE_CALL
+        if self.strategy == 'ExactTextStrategy' and equal_text:
+            found.append(f'{self.target} may be on the screen several times, the top left one was used')
         if not self.match.get('found_by') or similarity is None:  # a text, or nothing was found
             return found
         most_similar = self.strategy in (None, 'BestConfidenceStrategy')
@@ -150,9 +155,8 @@ def _data(event) -> dict[str, Any]:
 
 def _search(event, data: dict[str, Any]) -> Search:
     target = data.get('target_info') or {}
-    what = next((target[key] for key in ('image', 'icon', 'text', 'cell', 'position') if target.get(key)), 'target')
     return Search(
-        target=str(what),
+        target=_target(target) or 'target',
         found=bool(event.success),
         coordinates=data.get('coordinates'),
         strategy=target.get('strategy'),
@@ -161,9 +165,14 @@ def _search(event, data: dict[str, Any]) -> Search:
     )
 
 
+def _target(info: dict[str, Any]) -> str | None:
+    return next((str(info[key]) for key in TARGET_KEYS if info.get(key)), None)
+
+
 def _add(step: Step, event, data: dict[str, Any]) -> None:
     """Take over what one start or complete event knows about *step*."""
-    step.description = data.get('action_description') or step.description
+    if not str(data.get('action_description') or '').startswith('command: execute '):  # says what `what` says
+        step.description = data.get('action_description') or step.description
     what = next(
         (
             data[key]
@@ -172,6 +181,8 @@ def _add(step: Step, event, data: dict[str, Any]) -> None:
         ),
         None,
     )
+    if step.kind == 'wait_until':
+        what = data.get('condition') or _target(data.get('target_info') or {})
     if getattr(event, 'abstract_test', None) is not None:
         what = event.abstract_test.name
     if what:

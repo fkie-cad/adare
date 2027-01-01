@@ -246,6 +246,8 @@ class OutputFormatter:
         """
         if self.format_type == OutputFormat.RICH:
             return self._format_rich(data)
+        if self.format_type == OutputFormat.PLAIN and isinstance(data, RawText):
+            return str(data)
         # Prepare data for structured formats
         clean_data = self.structured_formatter.prepare_data(data)
 

@@ -13,8 +13,8 @@ from adare.backend.experiment.execution.base import ActionResult
 from adare.backend.experiment.forensic_reporter import ForensicReporter
 from adare.backend.experiment.run_steps import all_steps, build_steps
 from adare.database.models.project_models import ActionEvent, Result, TestEvent
-from adare.frontend.run_report import as_html, as_text
-from adare.types.playbook import ClickAction, KeyboardAction, Target
+from adare.frontend.run_report import as_html, as_text, title
+from adare.types.playbook import ClickAction, CommandAction, KeyboardAction, Target, WaitCondition, WaitUntilAction
 from adare.types.step_actions import FindAction
 from adarelib.constants import StatusEnum
 
@@ -105,6 +105,23 @@ def test_a_chosen_strategy_makes_a_close_second_normal():
     assert step.remarks() == [] and 'chosen by TopLeft' in as_text('run', [step])
 
 
+def test_a_waiting_step_says_what_it_waited_for():
+    run = Recorder()
+    run.step(WaitUntilAction(condition=WaitCondition(exists=Target(text='Saved')), timeout=5), 0, 'a')
+    run.step(CommandAction(command='ls /tmp'), 1, 'b')
+    waiting, command = build_steps(run.events)
+    assert title(waiting) == 'wait until Saved'
+    assert command.what == 'ls /tmp' and not command.description
+
+
+def test_an_equal_text_elsewhere_is_named():
+    run = Recorder()
+    twice = {'similarity': 0.9996, 'candidates': 2, 'runner_up': 0.9998, 'text': 'Documents'}
+    run.step(click(), 0, 'a', search={**twice, 'image': 'Documents', 'strategy': 'ExactTextStrategy'})
+    (step,) = build_steps(run.events)
+    assert step.remarks() == ['Documents may be on the screen several times, the top left one was used']
+
+
 def test_failed_and_unfinished_steps_are_not_hidden():
     run = Recorder()
     run.step(click(), 0, 'a', success=False, search={'found': False})
@@ -178,7 +195,12 @@ def test_the_command(monkeypatch, tmp_path):
     run = Recorder()
     run.step(click('confirm'), 0, 'a', search={**MATCH})
     detail = SimpleNamespace(
-        ulid='R1', experiment_name='demo', environment_name='env', result_status='SUCCESS', status='', start_time=START
+        ulid='R1',
+        experiment_name='demo',
+        environment_name='env',
+        result_status=StatusEnum.SUCCESS,
+        status='',
+        start_time=START,
     )
     ok = lambda data: lambda self, *args, **kwargs: SimpleNamespace(success=True, data=data, warnings=[])  # noqa: E731
     monkeypatch.setattr(ShowService, 'get_run', ok(detail))
@@ -186,7 +208,11 @@ def test_the_command(monkeypatch, tmp_path):
     monkeypatch.setattr(ShowService, 'get_run_files', ok({'run_dir': str(tmp_path)}))
 
     text = CliRunner().invoke(cli, ['runs', 'report', 'R1'])
-    assert text.exit_code == 0 and 'demo on env: SUCCESS' in text.output and 'ok.png: found at (30, 40)' in text.output
+    assert text.exit_code == 0 and text.stdout.splitlines()[:2] == [
+        'demo on env: SUCCESS',
+        '1 steps, 0 not successful, 0 to look at',
+    ]
+    assert '         ok.png: found at (30, 40), 97% similar' in text.stdout.splitlines()
     data = json.loads(CliRunner().invoke(cli, ['runs', 'report', 'R1', '--json']).stdout)
     assert data['run'] == 'R1' and data['steps'][0]['searches'][0]['match']['similarity'] == 0.97
     page = tmp_path / 'run.html'

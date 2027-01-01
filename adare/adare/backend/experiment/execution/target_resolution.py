@@ -405,7 +405,7 @@ class TargetResolutionExecutor:
             )
             if not coords:
                 hint = self.target_resolver.describe_near_miss()
-                return ActionResult(success=False, message=f"Could not resolve target: {action.target}{hint}")
+                return ActionResult(success=False, message=f"Could not resolve target: {action.target.label}{hint}")
 
             x, y = int(coords[0]), int(coords[1])
 

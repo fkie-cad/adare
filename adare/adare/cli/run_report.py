@@ -10,6 +10,7 @@ from adare.cli.output import STRUCTURED_FORMATS, emit, get_formatter_from_contex
 from adare.cli.utils import handle_api_error
 from adare.frontend.run_report import as_html, as_text
 from adare.helperfunctions.output_formatter import RawText
+from adarelib.constants import StatusEnum
 
 
 def exec_run_report(arguments):
@@ -23,7 +24,8 @@ def exec_run_report(arguments):
     for result in (steps, files):
         if not result.success:
             return handle_api_error(result)
-    heading = f'{run.experiment_name} on {run.environment_name}: {run.result_status or run.status}'
+    result = StatusEnum(run.result_status).name if run.result_status else run.status
+    heading = f'{run.experiment_name} on {run.environment_name}: {result}'
     if arguments.html:
         folder = files.data.get('run_dir')
         started = f'{run.start_time:%Y-%m-%d %H:%M} UTC, ' if run.start_time else ''
