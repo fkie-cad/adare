@@ -32,6 +32,28 @@ def register(cli, AliasedGroup, exec_with_error_printing):
         args = SimpleNamespace(ulid=ulid)
         exec_with_error_printing(exec_show_run, args)
 
+    @runs.command(name='report')
+    @output_options
+    @click.argument('ulid', required=False)
+    @click.option('--html', type=click.Path(dir_okay=False), help='Write one HTML file with the pictures of the steps')
+    @click.option('--attention', is_flag=True, help='Only steps that failed or that somebody should look at')
+    def run_report(ulid, html, attention):
+        """Show a run step by step: what was searched, what was found and why, and what happened.
+
+        Without a ULID, the latest run of the current project. The report is made when you ask for it
+        and is not stored with the run.
+
+        \b
+        Examples:
+            adare runs report                       # latest run, in the terminal
+            adare runs report --attention           # only what to look at
+            adare runs report ULID --html run.html  # with pictures before and after each step
+        """
+        from adare.cli.run_report import exec_run_report
+
+        args = SimpleNamespace(ulid=ulid, html=html, attention=attention)
+        exec_with_error_printing(exec_run_report, args)
+
     @runs.command(name='remove')
     @click.argument('ulid', required=True)
     @click.option('--keep-files', is_flag=True, help='Keep the run folder on disk (only remove the database rows)')

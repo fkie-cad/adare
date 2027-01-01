@@ -53,6 +53,26 @@ def count_changed_pixels(before, after, region: tuple[int, int, int, int] | None
     return int(np.count_nonzero(gray > PIXEL_NOISE_THRESHOLD))
 
 
+def changed_box(before, after) -> tuple[int, int, int, int] | None:
+    """The smallest box (x, y, w, h) around all pixels that differ between two decoded images of the same size."""
+    import cv2
+
+    gray = cv2.cvtColor(cv2.absdiff(before, after), cv2.COLOR_BGR2GRAY)
+    x, y, w, h = cv2.boundingRect((gray > PIXEL_NOISE_THRESHOLD).astype('uint8'))
+    return (x, y, w, h) if w and h else None
+
+
+def shrink(image, width: int, height: int | None = None):
+    """The image scaled down to fit into *width* x *height*; a smaller one stays as it is."""
+    import cv2
+
+    scale = min(1.0, width / image.shape[1], height / image.shape[0] if height else 1.0)
+    if scale == 1.0:
+        return image
+    size = max(1, round(image.shape[1] * scale)), max(1, round(image.shape[0] * scale))
+    return cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+
+
 def encode_webp(image, quality: int = 80) -> bytes:
     """Encode a decoded image as WebP (evidence screenshots)."""
     import cv2

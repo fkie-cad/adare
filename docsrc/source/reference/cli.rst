@@ -476,6 +476,34 @@ Run Management
 ``adare runs info <ulid>``
   Show detailed information about a specific experiment run, including results and logs.
 
+``adare runs report [ulid]``
+  Show a run step by step, one entry per playbook step: what was searched, where it
+  was found and why this place was used (similarity, other places, strategy, equal
+  copies), what happened on the screen, and what a test saw. Without a ULID, the
+  latest run of the current project. The report is made from the database when you
+  ask for it; it is not stored with the run.
+
+  Steps that somebody should look at are marked with ``!``, also if they succeeded:
+  nothing changed on the screen, a click needed several attempts, another place was
+  almost as similar, the match was weak, or the icon was on the screen several times.
+
+  Options:
+    * ``--attention`` - Only steps that failed or that somebody should look at
+    * ``--html FILE`` - Write one HTML file with the pictures of the steps inside: the
+      screen around the click before and after it, with a ring at the click point, and
+      the whole screen of a failed step
+    * ``--json`` - The same as data
+
+  **Pictures.** A run stores a small picture (about 8 KB) per click, drag, scroll or
+  typing in ``reporting/steps``. It is cut out of the screenshots that the
+  effect check (:doc:`../guide/negative-results`) uses anyway, so no extra screenshot is taken. Equal
+  pictures are stored once, and all pictures of a run take at most 3 MB; later steps
+  then have no picture. There are none with ``effect_check: off``, for an action with
+  ``effect: none``, with ``forensic_logging: false``, or with
+  ``ADARE_STEP_PICTURES=off``. Pictures show what was on the screen and are not
+  uploaded when a run is published, but a report written with ``--html`` contains them
+  and the typed text: look at it before you pass it on.
+
 ``adare runs remove <ulid>``
   Remove a single experiment run: its database rows and its run folder. A folder
   that fails the run-folder test below is kept and the reason is printed; the

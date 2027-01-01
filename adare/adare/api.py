@@ -432,6 +432,10 @@ class ShowAPI:
         """List all runs."""
         return self._service.list_runs(request)
 
+    def get_run_steps(self, ulid):
+        """The steps of a run: what was searched, found and why, and what happened (see ShowService)."""
+        return self._service.get_run_steps(ulid)
+
     def get_run(self, ulid=None, latest_in_project=False, project_path=None):
         """Get run details."""
         return self._service.get_run(ulid=ulid, latest_in_project=latest_in_project, project_path=project_path)

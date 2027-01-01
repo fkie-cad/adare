@@ -113,7 +113,7 @@ class GUIActionsMixin(_Host):
             timeout = getattr(action, 'verify_timeout', 3.0)
             verified = await self._verify_holds(verify, timeout)
             data.update(verified=verified, effect='verified' if verified else 'unchanged')
-            result.data = data
+            result.data = self._with_picture(data)
             if not verified:
                 result.success = False
                 result.message = f"{label}: verify {self._describe_verify(verify)} not satisfied within {timeout}s"
@@ -122,7 +122,7 @@ class GUIActionsMixin(_Host):
             data['effect'] = 'none'
         elif self.effect_probe.enabled:
             data.update(await self.effect_probe.settle(label))
-        result.data = data
+        result.data = self._with_picture(data)
         if data.get('effect') == 'unchanged' and self.effect_probe.mode == 'strict':
             result.success = False
             result.message = (
@@ -130,6 +130,14 @@ class GUIActionsMixin(_Host):
                 "(settings.effect_check: strict; mark the action `effect: none` if that is expected)"
             )
         return result
+
+    def _with_picture(self, data: dict) -> dict:
+        """*data* with a small picture of where the input went, before and after it (see step_pictures)."""
+        # A verify: searched the screen after the input; that frame is the "after"
+        searched = self.target_resolution.last_screenshot_base64 if 'verified' in data else None
+        before, after, points = self.effect_probe.seen(searched)
+        picture = self.step_pictures.add(before, after, points)
+        return {**data, 'picture': picture} if picture else data
 
     @staticmethod
     def _describe_verify(verify: ClickVerify) -> str:
@@ -156,19 +164,25 @@ class GUIActionsMixin(_Host):
                 action.target.use_cache = False
                 log.warning(f"Click verify failed; retry {attempt - 1}/{action.retries} for {action_context}")
             result: ActionResult = await self.target_resolution.execute_action_with_steps(
-                action, handler, parent_event_id, event_emitter, action_context=f"{action_context}_try{attempt}"
+                action,
+                self._armed(action, handler),
+                parent_event_id,
+                event_emitter,
+                action_context=f"{action_context}_try{attempt}",
             )
             last_result = result
             if not result.success:
                 return result
 
             if await self._click_verified(action, verify):
-                result.data = {
-                    **(result.data or {}),
-                    'click_attempts': attempt,
-                    'verified': True,
-                    'effect': 'verified',
-                }
+                result.data = self._with_picture(
+                    {
+                        **(result.data or {}),
+                        'click_attempts': attempt,
+                        'verified': True,
+                        'effect': 'verified',
+                    }
+                )
                 return result
 
         want_exists = verify.exists is not None
@@ -182,12 +196,14 @@ class GUIActionsMixin(_Host):
                 f"within {action.verify_timeout}s"
             ),
             coordinates=last_result.coordinates if last_result else None,
-            data={
-                **((last_result.data if last_result else None) or {}),
-                'click_attempts': attempts,
-                'verified': False,
-                'effect': 'unchanged',
-            },
+            data=self._with_picture(
+                {
+                    **((last_result.data if last_result else None) or {}),
+                    'click_attempts': attempts,
+                    'verified': False,
+                    'effect': 'unchanged',
+                }
+            ),
         )
 
     async def _click_verified(self, action: ClickAction, verify: ClickVerify) -> bool:

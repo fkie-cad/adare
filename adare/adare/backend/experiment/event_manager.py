@@ -251,6 +251,7 @@ class EventManager:
             'effect_info': data.get('effect_info'),
             'verified': data.get('verified'),
             'click_attempts': data.get('click_attempts'),
+            'picture': data.get('picture'),
         }
 
     def _complete_event_factories(self):
@@ -460,6 +461,8 @@ class EventManager:
         info = {}
         if hasattr(target, 'image') and target.image:
             info['image'] = target.image
+        if getattr(target, 'icon', None):
+            info['icon'] = target.icon
         if hasattr(target, 'text') and target.text:
             info['text'] = target.text
         if hasattr(target, 'position') and target.position:

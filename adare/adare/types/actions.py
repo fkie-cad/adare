@@ -126,6 +126,8 @@ class ActionCompleteEvent(ActionEvent):
     # Outcome of an explicit ``verify:`` and the number of click attempts it took
     verified: bool | None = None
     click_attempts: int | None = None
+    # Small picture of where the input went, before and after it (see execution/step_pictures.py)
+    picture: dict[str, Any] | None = None
 
     def get_event_type(self) -> EventType:
         return EventType.ACTION_COMPLETE

@@ -109,6 +109,8 @@ class EffectProbe:
         self.mode = mode if mode in EFFECT_MODES else DEFAULT_EFFECT_MODE
         self.settle_timeout = _settle_timeout() if settle_timeout is None else settle_timeout
         self._before = None
+        self._after = None
+        self._points: list[tuple[int, int]] = []
         self._region: Region | None = None
         self._last_pointer_box: Region | None = None
         self._evidence_counter = 0
@@ -119,7 +121,8 @@ class EffectProbe:
 
     def begin_action(self) -> None:
         """Forget the previous action's frames (and the resolution frame it ran on)."""
-        self._before = None
+        self._before = self._after = None
+        self._points = []
         self._region = None
         self.target_resolution.resolution_frame = None
 
@@ -152,6 +155,20 @@ class EffectProbe:
         else:
             region = screen_without_edges(screen_w, screen_h)
         self._before, self._region = before, region
+        self._points = [(int(x), int(y)) for x, y in points or []]
+
+    def seen(self, after: str | None = None) -> tuple:
+        """The frames (decoded; None: there is none) before and after the input, and where it went.
+
+        ``after``: the frame to use if :meth:`settle` did not run, because a ``verify:`` replaced it.
+        """
+        frame = self._after
+        if frame is None and after and self._before is not None:
+            try:
+                frame = decode_base64_image(after)
+            except (ValueError, ImportError) as e:
+                log.warning(f"Effect check: cannot decode the 'after' screenshot: {e}")
+        return self._before, frame, self._points
 
     async def settle(self, label: str = 'action') -> dict:
         """Poll for a change in the region; return the event data for the action.
@@ -180,6 +197,7 @@ class EffectProbe:
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(min(POLL_INTERVAL, max(0.0, deadline - time.monotonic())))
+        self._after = after
         info = {
             'region': list(self._region),
             'changed_pixels': changed,

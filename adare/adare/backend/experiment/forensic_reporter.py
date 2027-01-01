@@ -95,7 +95,7 @@ class ForensicReporter:
                 actions.append(action_entry)
                 sequence += 1
 
-        return {'forensic_log_version': '1.0', 'experiment_info': experiment_info, 'actions': actions}
+        return {'forensic_log_version': '1.1', 'experiment_info': experiment_info, 'actions': actions}
 
     def _process_event_to_action(self, event: Event, sequence: int) -> dict[str, Any] | None:
         """Convert a database event record to forensic action entry."""
@@ -107,8 +107,10 @@ class ForensicReporter:
                 'timestamp': event.timestamp.isoformat() + 'Z' if event.timestamp else None,
                 'action_type': self._determine_action_type(event),
                 'action_description': getattr(event, 'event_type_specific', '') or 'action',
-                'result': 'success' if event.success else 'failed' if event.success is not None else 'unknown',
+                'result': self._result(event),
             }
+            if description := self._action_data(event).get('action_description'):
+                action_entry['description'] = description
 
             # Add result details
             result_details = self._extract_result_details(event)
@@ -141,13 +143,31 @@ class ForensicReporter:
             return event.action_type or 'action'
         return event.event_type or 'event'
 
+    @staticmethod
+    def _action_data(event: Event) -> dict[str, Any]:
+        data = getattr(event, 'action_data', None)
+        try:
+            data = json.loads(data) if isinstance(data, str) else data
+        except json.JSONDecodeError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _is_start(event: Event) -> bool:
+        return event.success is None and str(getattr(event, 'event_type_specific', '') or '').endswith('_start')
+
+    def _result(self, event: Event) -> str:
+        if self._is_start(event):
+            return 'started'
+        return 'success' if event.success else 'failed' if event.success is not None else 'unknown'
+
     def _extract_result_details(self, event: Event) -> dict[str, Any]:
         """Extract result details from event."""
         result_details: dict[str, Any] = {}
 
         # Add execution time if available
         if hasattr(event, 'execution_time') and event.execution_time is not None:
-            result_details['execution_time_ms'] = event.execution_time
+            result_details['execution_time_ms'] = round(event.execution_time * 1000)  # stored in seconds
 
         # Add error message if present
         if hasattr(event, 'error') and event.error:
@@ -184,7 +204,7 @@ class ForensicReporter:
                     result_details['error'] = action_data['error_message']
                 if action_data.get('skipped'):
                     result_details['skipped'] = True
-                for key in ('verified', 'click_attempts', 'effect', 'effect_info', 'match'):
+                for key in ('matched_text', 'verified', 'click_attempts', 'effect', 'effect_info', 'match', 'picture'):
                     if action_data.get(key) is not None:
                         result_details[key] = action_data[key]
 
@@ -233,7 +253,9 @@ class ForensicReporter:
 
         # Add generic message
         if not result_details.get('error'):
-            if event.success:
+            if self._is_start(event):
+                result_details['message'] = f"{self._determine_action_type(event).title()} started"
+            elif event.success:
                 result_details['message'] = f"{self._determine_action_type(event).title()} executed successfully"
             elif event.success is False:
                 result_details['message'] = f"{self._determine_action_type(event).title()} execution failed"
@@ -253,12 +275,13 @@ class ForensicReporter:
                     target_info = action_data['target_info']
                     if isinstance(target_info, dict):
                         target = {}
-                        if 'image' in target_info:
-                            target['image'] = target_info['image']
-                        elif 'text' in target_info:
-                            target['text'] = target_info['text']
-                        elif 'position' in target_info:
-                            target['position'] = target_info['position']
+                        for key in ('image', 'icon', 'text', 'cell', 'position'):
+                            if key in target_info:
+                                target[key] = target_info[key]
+                                break
+                        for key in ('strategy', 'strategy_params'):
+                            if key in target_info:
+                                target[key] = target_info[key]
                         return target
 
                 # Extract command for command actions - return as command target

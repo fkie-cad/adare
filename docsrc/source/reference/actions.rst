@@ -89,7 +89,8 @@ Configure experiment-wide behavior:
 
      # Forensic features
      collect_system_info: true      # Capture VM system info (default: true)
-     forensic_logging: true         # Generate YAML audit logs (default: true)
+     forensic_logging: true         # Generate YAML audit logs and keep small pictures of
+                                     # the GUI steps for `adare runs report` (default: true)
      enable_filesystem_diff: true   # Auto snapshots at start/end (default: false)
      export_disk_image: false       # Export overlay disk as merged raw image to
                                      # artifacts/disk/ (e.g. for Autopsy ingestion)

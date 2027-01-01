@@ -46,6 +46,7 @@ class FakeTR:
         self.frames = list(frames)
         self.resolution_frame = resolution_frame
         self.screenshots_dir = screenshots_dir
+        self.last_screenshot_base64 = None
         self.captures = 0
 
     async def capture_frame(self):

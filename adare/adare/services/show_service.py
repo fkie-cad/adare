@@ -271,6 +271,20 @@ class ShowService:
                 solutions=['Check the databases: `adare db check --all`', 'Verify the ULID is correct'],
             )
 
+    def get_run_steps(self, ulid: str) -> Result[list]:
+        """The steps of a run (``backend.experiment.run_steps.Step``) in the order they ran."""
+        from adare.backend.experiment.run_steps import load_steps
+
+        try:
+            return Result.ok(self._query_across_projects(lambda api, name: load_steps(api._session, ulid)))
+        except (DatabaseError, SQLAlchemyError, OSError) as e:
+            log.error(f"Failed to read the steps of run {ulid}: {e}")
+            return Result.fail(
+                code="RunRetrievalError",
+                message=f"Failed to read the steps of run {ulid}: {e}",
+                solutions=['Check the databases: `adare db check --all`'],
+            )
+
     def remove_run(self, request: RunRemoveRequest) -> Result[RunRemoveResult]:
         """
         Remove a single experiment run: its database rows and, unless

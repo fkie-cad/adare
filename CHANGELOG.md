@@ -70,6 +70,14 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   passwords no longer appear in the host's debug log.
 
 ### Added
+- `adare runs report [ULID]` shows a run step by step: what was searched, where it was found and why
+  this place was used, and what happened then. Steps to look at are marked (nothing changed, several
+  attempts, a second place almost as similar, weak match, several equal icons); `--attention` shows only
+  those, `--html FILE` writes one page with pictures and the click point. The report is made on demand
+  and not stored.
+- Runs keep a small picture of the screen around each click, drag, scroll or typing, before and after it
+  (about 8 KB each, at most 3 MB per run, in `reporting/steps`). No extra screenshots are taken. Off with
+  `forensic_logging: false` or `ADARE_STEP_PICTURES=off`.
 - `--backend hostside` runs Windows guests, with nothing of ADARE inside them: mouse and keyboard from outside, and
   after the shutdown the file and registry tests and `--diff` read the disk. Commands and installation steps are
   refused before the VM starts. Needs the new `adare-ntfs` package (`uv pip install ./adare-ntfs`, built with Rust).
@@ -154,6 +162,9 @@ is published to PyPI. A failed check leaves no release; fix it, delete the tag
   used by login and downloads, is now declared.
 
 ### Fixed
+- Forensic log (`forensic_log.yml`, now version 1.1): `execution_time_ms` is in milliseconds (it had
+  seconds), start entries say `started` instead of `unknown` and "executed", and entries have the
+  description of the step, the strategy, the icon or cell, the text that was read, and the picture.
 - **Of several equal icons, always the top left one is clicked** (adare, adare-cv-server), as with texts.
   Rounding used to decide, so a change elsewhere on the screen, such as the clock, could move the click to
   another copy. The places are now compared as pictures, and the run summary names such an image.

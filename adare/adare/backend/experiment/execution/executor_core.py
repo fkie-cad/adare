@@ -72,8 +72,12 @@ class ActionsExecutorCore:
         log.info(f"SimpleActionsExecutor initialized with GUI mode: {gui_mode.value}")
 
         from .effect_check import EffectProbe, resolve_effect_mode
+        from .step_pictures import StepPictures, pictures_wanted
 
         self.effect_probe = EffectProbe(target_resolution_executor, resolve_effect_mode(playbook_settings))
+        screenshots_dir = getattr(target_resolution_executor, 'screenshots_dir', None)
+        reporting_dir = screenshots_dir.parent if isinstance(screenshots_dir, Path) else None
+        self.step_pictures = StepPictures(reporting_dir if pictures_wanted(playbook_settings) else None)
 
     def _resolve_pull_mode(self, requested_mode: str) -> str:
         """Resolve effective pull mode based on VM type and requested mode.
